@@ -125,8 +125,22 @@ def save_flex_config(path: Path, config: FlexConfig) -> None:
 
 
 def _http_get(url: str, params: Dict[str, str]) -> bytes:
-    resp = requests.get(url, params=params, headers=_UA, timeout=30)
-    resp.raise_for_status()
+    """GET one Flex endpoint; a failure says what failed, never where.
+
+    The request URL carries the Flex token in its ``t`` parameter, and a
+    ``requests`` exception quotes that URL -- in the job status, in the log
+    and on the page (audit W03). The error raised here names the kind of
+    failure and the HTTP status only, and is not chained to the original.
+    """
+    try:
+        resp = requests.get(url, params=params, headers=_UA, timeout=30)
+        resp.raise_for_status()
+    except requests.RequestException as exc:
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        raise FlexFetchError(
+            f"Spojení s IBKR selhalo ({type(exc).__name__}"
+            + (f", HTTP {status}" if status else "") + "). Zkuste to později."
+        ) from None
     return resp.content
 
 

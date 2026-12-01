@@ -785,11 +785,12 @@ def targets_import_apply(request: Request,
 # ---------------------------------------------------------------------------
 
 @router.get("/files", response_class=HTMLResponse)
-def files(request: Request, saved: int = 0, flex_saved: int = 0, deleted: int = 0):
+def files(request: Request, saved: int = 0, flex_saved: int = 0, deleted: int = 0,
+          rejected: str = ""):
     svc = _svc(request)
     return _tpl(request, "files.html", datasets=svc.list_years(), saved=saved,
                 slots=settings.SLOT_FILES, flex=svc.get_flex_config(),
-                flex_saved=flex_saved, deleted=deleted)
+                flex_saved=flex_saved, deleted=deleted, rejected=rejected)
 
 
 @router.post("/files/delete-year")
@@ -822,11 +823,20 @@ async def upload(request: Request, tax_year: int = Form(...)):
     svc = _svc(request)
     form = await request.form()
     saved = 0
+    rejected = []
     for slot in settings.SLOT_FILES:
         upload_file = form.get(slot)
         if isinstance(upload_file, UploadFile) and upload_file.filename:
             content = await upload_file.read()
             if content.strip():
-                svc.save_upload(tax_year, slot, content)
+                try:
+                    svc.save_upload(tax_year, slot, content)
+                except ValueError as exc:
+                    # The file already in the slot stays as it was (W23).
+                    rejected.append(f"{upload_file.filename}: {exc}")
+                    continue
                 saved += 1
-    return RedirectResponse(f"/files?saved={saved}", status_code=303)
+    query = f"saved={saved}"
+    if rejected:
+        query += "&rejected=" + quote_plus(" | ".join(rejected)[:500])
+    return RedirectResponse(f"/files?{query}", status_code=303)

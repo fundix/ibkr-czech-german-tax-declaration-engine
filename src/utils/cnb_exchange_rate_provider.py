@@ -35,6 +35,7 @@ import json
 import logging
 import os
 import re
+import time
 from decimal import Decimal, InvalidOperation
 from typing import Dict, List, Optional, Set, Tuple
 from zoneinfo import ZoneInfo
@@ -147,6 +148,8 @@ class CNBExchangeRateProvider(ExchangeRateProvider):
         # that day. Never written to disk; held so that a page converting
         # forty positions at today's rate asks ČNB once, not forty times.
         self._pending_sheets: Dict[str, Dict[str, Decimal]] = {}
+        # Days ČNB did not answer for, and when (time.monotonic()).
+        self._failed_fetches: Dict[str, float] = {}
         # Dates whose rate was served from an entry that could NOT be
         # re-checked (ČNB unreachable or its answer undated). The caller
         # decides what a result resting on them is worth.
@@ -422,6 +425,14 @@ class CNBExchangeRateProvider(ExchangeRateProvider):
         info = self.get_rate_info(date_of_conversion, currency_code)
         return info[0] if info else None
 
+    #: How long a failed request for a day is not repeated (audit E03).
+    FAILED_FETCH_RETRY_S = 600.0
+
+    def _recently_failed(self, date_str: str) -> bool:
+        failed_at = self._failed_fetches.get(date_str)
+        return (failed_at is not None
+                and time.monotonic() - failed_at < self.FAILED_FETCH_RETRY_S)
+
     def get_rate_info(
         self, date_of_conversion: datetime.date, currency_code: str
     ) -> Optional[Tuple[Decimal, datetime.date]]:
@@ -490,8 +501,14 @@ class CNBExchangeRateProvider(ExchangeRateProvider):
             # remembered one would be filed under that date as if it were it.
             fetched = (self._pending_sheets.get(search_date_str)
                        if search_date >= self._publishing_today() else None)
+            fetch_failed = False
             if fetched is None:
+                if self._recently_failed(search_date_str):
+                    # ČNB did not answer for this day a moment ago: asking again
+                    # for every conversion made a page take minutes (E03).
+                    continue
                 fetched = self._fetch_rates_for_date(search_date)
+                fetch_failed = not fetched
 
             if fetched and self._awaits_its_own_sheet(
                     search_date, getattr(fetched, "sheet_date", None)):
@@ -534,12 +551,11 @@ class CNBExchangeRateProvider(ExchangeRateProvider):
                     if self.rates_cache[search_date_str].get(effective_code) is not None:
                         self.rates_cache[search_date_str][effective_code] = None
                         cache_modified = True
-            else:
-                # Fetch failed entirely — mark all as None? No, just mark the
-                # specific code so we don't retry in this session.
-                if self.rates_cache[search_date_str].get(effective_code) is not None:
-                    self.rates_cache[search_date_str][effective_code] = None
-                    cache_modified = True
+            elif fetch_failed:
+                # Nothing came back. Remembered in this instance only, and
+                # only for a while: a stored "no rate" would outlive an outage,
+                # and a long-running web app must see ČNB come back.
+                self._failed_fetches[search_date_str] = time.monotonic()
 
             if cache_modified:
                 self._save_cache()

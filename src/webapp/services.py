@@ -499,6 +499,50 @@ CLASSIFY_LABELS_CZ = {
 YEAR_SETTLE_DAYS = 7
 
 
+# The record model each statement slot is read into: a file for the slot has
+# to carry the columns the model cannot do without.
+def _slot_models():
+    from src.parsers.raw_models import (
+        RawCashTransactionRecord, RawCorporateActionRecord, RawPositionRecord,
+        RawStatementOfFundsRecord, RawTradeRecord,
+    )
+    return {
+        "trades": RawTradeRecord, "cash": RawCashTransactionRecord,
+        "positions_start": RawPositionRecord, "positions_end": RawPositionRecord,
+        "corp_actions": RawCorporateActionRecord,
+        "statement_of_funds": RawStatementOfFundsRecord,
+    }
+
+
+def check_statement(slot: str, content: bytes, *, columns: bool = True) -> None:
+    """Raise ValueError (Czech) unless *content* is a CSV of *slot*'s kind.
+
+    The header must carry every column the slot's record model requires,
+    which tells a trades file from a cash file and an XML or HTML answer
+    from either (audit W23). A file with only a header is a valid, empty
+    statement.
+    """
+    model = _slot_models().get(slot)
+    if model is None:
+        return
+    text = content.decode("utf-8-sig", errors="replace").lstrip()
+    if text.startswith("<"):
+        raise ValueError("soubor není CSV (vypadá jako XML nebo HTML).")
+    if not columns:
+        # A Flex answer comes from the query configured for the slot; what
+        # goes wrong there is an error page instead of a CSV, not another kind
+        # of statement.
+        return
+    first_line = text.splitlines()[0] if text else ""
+    header = {h.strip() for h in next(csv.reader([first_line]), [])}
+    required = [f.alias or name for name, f in model.model_fields.items()
+                if f.is_required()]
+    missing = [col for col in required if col not in header]
+    if missing:
+        raise ValueError(
+            f"soubor nevypadá jako výpis „{slot}“ — chybí sloupce {', '.join(missing)}.")
+
+
 def _set_aside_if_unreadable(path: Path, key: str) -> Optional[Path]:
     """Move an unreadable or malformed store out of the way before a write.
 
@@ -654,9 +698,21 @@ class RunService:
     def save_upload(self, year: int, slot: str, content: bytes) -> Path:
         if slot not in settings.SLOT_FILES:
             raise ValueError(f"Neznámý typ souboru: {slot}")
+        # One wrong file in a slot -- another statement, an HTML page, an
+        # export of another query -- replaced the one before it for good
+        # (audit W23): check it first, and keep what it replaces.
+        check_statement(slot, content)
         year_dir = self.data_dir / str(year)
         year_dir.mkdir(parents=True, exist_ok=True)
         target = year_dir / settings.SLOT_FILES[slot]
+        if target.is_file():
+            stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+            backup = target.with_name(f"{target.name}.{stamp}.bak")
+            serial = 1
+            while backup.exists():
+                serial += 1
+                backup = target.with_name(f"{target.name}.{stamp}-{serial}.bak")
+            shutil.copy2(target, backup)
         target.write_bytes(content)
         logger.info(f"Uploaded {slot} for {year} -> {target}")
         return target
@@ -1562,6 +1618,10 @@ class RunService:
         the current year's directory ``should_auto_fetch`` keeps saying yes —
         so every visit to /runs used to queue another whole fetch behind it.
         """
+        if tax_year > self._today().year:
+            # A year that has not begun: its folder would be filled with this
+            # year's statements (audit E06).
+            raise ValueError(f"Rok {tax_year} ještě nezačal — nelze ho stáhnout.")
         if not self.get_flex_config().configured:
             raise ValueError(
                 "IBKR Flex Web Service není nastavená — vyplňte token a query ID "
@@ -1674,6 +1734,11 @@ class RunService:
         done_steps = 0
 
         def _store(year: int, slot: str, content: bytes) -> None:
+            try:
+                check_statement(slot, content, columns=False)
+            except ValueError as exc:
+                # Not a statement at all: the file in place stays (W23).
+                raise FlexFetchError(f"IBKR vrátil něco jiného než výpis: {exc}")
             target = self._flex_statement_path(year, slot)
             if target.is_file():
                 # A statement is a tax input and whatever replaces it is only
@@ -3132,20 +3197,34 @@ class RunService:
         formula_version = formula_version or VALUATION_FORMULA_VERSION
         try:
             with self._snapshot_db() as conn:
-                rows = conn.execute(
-                    "SELECT taken_at, total_value_czk, tax_year, formula_version"
-                    " FROM snapshots ORDER BY taken_at DESC LIMIT ?",
-                    (limit,),
-                ).fetchall()
+                if tax_year is None:
+                    rows = conn.execute(
+                        "SELECT taken_at, total_value_czk, tax_year, formula_version"
+                        " FROM snapshots ORDER BY taken_at DESC LIMIT ?",
+                        (limit,),
+                    ).fetchall()
+                    other_years = 0
+                else:
+                    # The year before the LIMIT (audit E01): taking the newest
+                    # rows of all years first let a running year push a closed
+                    # year's points out of its own chart.
+                    rows = conn.execute(
+                        "SELECT taken_at, total_value_czk, tax_year, formula_version"
+                        " FROM snapshots WHERE tax_year IS ?"
+                        " ORDER BY taken_at DESC LIMIT ?",
+                        (tax_year, limit),
+                    ).fetchall()
+                    # What the chart leaves out: the other years' rows.
+                    other_years = conn.execute(
+                        "SELECT COUNT(*) FROM snapshots WHERE tax_year IS NOT ?",
+                        (tax_year,),
+                    ).fetchone()[0]
         except Exception:
             return {"points": [], "excluded_other_years": 0,
                     "excluded_older_formula": 0}
 
-        points, other_years, older_formula = [], 0, 0
+        points, older_formula = [], 0
         for taken_at, value, row_year, version in reversed(rows):
-            if tax_year is not None and row_year != tax_year:
-                other_years += 1
-                continue
             if version != formula_version:
                 older_formula += 1
                 continue

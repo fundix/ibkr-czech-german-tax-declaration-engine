@@ -171,3 +171,27 @@ def mock_config_paths(temp_data_dir, monkeypatch):
 def default_tax_year():
     """Returns the default tax year for tests."""
     return 2023
+
+
+@pytest.fixture(autouse=True)
+def no_real_classification_cache(monkeypatch, tmp_path_factory):
+    """Keep every test away from the real ``cache/user_classifications.json``.
+
+    A test that runs the pipeline classifies its synthetic assets and saves
+    them; with the default path that write landed in the developer's real
+    cache (audit E02). A test that wants a path of its own still sets one.
+    """
+    path = tmp_path_factory.mktemp("classifications") / "user_classifications.json"
+    monkeypatch.setattr(app_config, "CLASSIFICATION_CACHE_FILE_PATH", str(path))
+
+
+@pytest.fixture(autouse=True)
+def webapp_answers_the_test_client(monkeypatch):
+    """The test client calls itself ``testserver``; the web app answers only
+    to local host names (audit W22)."""
+    try:
+        from src.webapp import app as webapp_app
+    except ImportError:          # the web extra is not installed
+        return
+    monkeypatch.setattr(webapp_app, "ALLOWED_HOSTS",
+                        webapp_app.ALLOWED_HOSTS | {"testserver"})

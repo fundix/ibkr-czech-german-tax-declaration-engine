@@ -67,8 +67,9 @@ class TestDatasets:
         assert "positions_end" in ds.missing_required
 
     def test_save_upload_writes_canonical_name(self, service):
-        service.save_upload(2025, "trades", b"a,b\n1,2\n")
-        assert (service.data_dir / "2025" / "trades.csv").read_text() == "a,b\n1,2\n"
+        content = b"CurrencyPrimary,AssetClass,Symbol,Description,TradeDate,Quantity,TradePrice\nUSD,STK,SYNA,SYNTHETIC ALPHA INC,2025-01-15,10,10\n"
+        service.save_upload(2025, "trades", content)
+        assert (service.data_dir / "2025" / "trades.csv").read_bytes() == content
 
     def test_save_upload_rejects_unknown_slot(self, service):
         with pytest.raises(ValueError):
@@ -358,6 +359,9 @@ class TestComputeCacheAndDashboard:
 
     def test_find_cached_run_matches_only_identical_inputs(self, service):
         _seed_synthetic_year(service)
+        # The first run writes the classification file, part of the input
+        # fingerprint: only a later run can be matched (see conftest E02).
+        self._run(service, "2024-cache-first")
         self._run(service, "2024-cache")
         assert service.find_cached_run(2024, "daily", "fifo") == "2024-cache"
         # Different params → different fingerprint → no reuse.
@@ -366,6 +370,9 @@ class TestComputeCacheAndDashboard:
 
     def test_cache_invalidated_when_source_file_changes(self, service):
         _seed_synthetic_year(service)
+        # The first run writes the classification file, part of the input
+        # fingerprint: only a later run can be matched (see conftest E02).
+        self._run(service, "2024-inv-first")
         self._run(service, "2024-inv")
         assert service.find_cached_run(2024, "daily", "fifo") == "2024-inv"
         cash = service.data_dir / "2024" / "cash_transactions.csv"
@@ -374,6 +381,9 @@ class TestComputeCacheAndDashboard:
 
     def test_start_run_reuses_cached_run_without_queuing_job(self, service):
         _seed_synthetic_year(service)
+        # The first run writes the classification file, part of the input
+        # fingerprint: only a later run can be matched (see conftest E02).
+        self._run(service, "2024-hit-first")
         self._run(service, "2024-hit")
         job_id, run_id = service.start_run(2024, "daily", "fifo")
         assert job_id is None            # cache short-circuit — no job queued
