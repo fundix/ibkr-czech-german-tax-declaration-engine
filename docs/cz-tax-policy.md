@@ -63,14 +63,39 @@ chamber 1 Afs 208/2023-57, point 33). A spot exchange creates a receivable and
 a payable on the trade day; the currency balances themselves only move on
 settlement.
 
-**A conversion is one event on one date.** Its legs take a single shared date
-and stay contiguous, so nothing is consumed between the two sides of one
-exchange. This is not cosmetic: IBKR books the two legs a day apart on **19 of
+**A conversion is one event on one date.** Its legs take a single shared date,
+so nothing is consumed between the two sides of one exchange. Within each
+currency every row keeps its own place in the file on that date — the FIFO runs
+per currency, and the statement already lists a leg next to its commission; an
+earlier version anchored a leg at the conversion's first row, which sits in
+another currency's block, and could let it overtake same-day rows of its own
+currency (audit X11). This is not cosmetic: IBKR books the two legs a day apart on **19 of
 89** conversions of the reference book, while their settlement dates have never
 been seen to differ. The execution-level `trades.csv` carries a single TradeDate
 for those 19 — always the later of the two — so the earlier leg is a reporting
 artefact and `_conversion_date` takes the maximum. The advisory `DATE` scenario
 obeys the same rule; per-leg dating was simply wrong and is gone.
+
+**The year follows the settlement too.** A conversion traded on 30 December
+and settled on 2 January is realised — and taxed — in January's year: the
+trade year lists it as belonging to the next year, and the next year's result
+builds its item from the cash ledger, since its trade is in the earlier
+year's statements (audit V13).
+
+**Nil versus unknown.** A conversion paid from currency the account did not
+hold is a draw on the broker's credit and realises nothing (a determinate nil,
+§3 odst. 4 písm. b) ZDP) — but only when the ledger shows that draw. A
+conversion the ledger never saw (no TransactionID, or one the Statement of
+Funds does not carry) is unknown, kept out of the base and listed for review
+(audit V11). A ledger that does not replay to IBKR's own Balance column puts
+no FX result into the base and blocks filing, in a section of its own
+(`currency_ledger_mismatch`) — counting only mismatches in a foreign currency
+up to the end of the tax year, since the koruna realises nothing and a later
+row cannot change an earlier year's FIFO (audit V12).
+
+**On the form** the currency kind has a line of its own in the §10 group,
+`CZ_DAP_10_CURRENCY` — the form has no letter for it, so druh F (jiné ostatní
+příjmy) — and it is part of the §10 total that goes to ř. 40 (audit V01).
 
 **Netting inside the kind, floored at zero.** §10 odst. 5 calls an FX loss an
 expense and odst. 4 disregards the difference where a kind's expenses exceed its

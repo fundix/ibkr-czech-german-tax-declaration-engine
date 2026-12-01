@@ -438,6 +438,18 @@ class _CzPdfBuilder:
                 str(n.options.item_count_total),
             ],
         ]
+        fx = getattr(n, "currency", None)
+        if fx is not None and fx.item_count_total:
+            # Its own kind, netted inside itself and part of the base (V01).
+            rows.append([
+                "Směna cizí měny",
+                _fmt_money(fx.gains),
+                _fmt_money(fx.losses),
+                _fmt_money(fx.net_taxable),
+                "—",
+                "—",
+                str(fx.item_count_total),
+            ])
         story.append(self._table(
             ["Skupina", "Zdanitelné zisky", "Zdanitelné ztráty", "Netto",
              "Osvob. čas. test", "Osvob. roční limit", "Počet"],

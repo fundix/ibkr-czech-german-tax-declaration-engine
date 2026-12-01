@@ -81,6 +81,7 @@ def build_tax_items(
     home_currency: str = "CZK",
     currency_gains: Optional["CzCurrencyGains"] = None,
     config: Optional["CzTaxConfig"] = None,
+    tax_year: Optional[int] = None,
 ) -> Tuple[List[CzTaxItem], List[FxConversionRecord]]:
     """
     Build ``CzTaxItem`` list from core pipeline outputs.
@@ -115,7 +116,7 @@ def build_tax_items(
     # --- Phase 4: currency conversions ---
     currency_items = _build_currency_items(
         financial_events, asset_resolver, fx, fx_records, home_currency,
-        currency_gains=currency_gains, config=config,
+        currency_gains=currency_gains, config=config, tax_year=tax_year,
     )
 
     all_items = income_items + unlinked_items + disposal_items + currency_items
@@ -145,6 +146,7 @@ def _build_currency_items(
     currency_gains: Optional["CzCurrencyGains"] = None,
     config: Optional["CzTaxConfig"] = None,
     today: Optional[date] = None,
+    tax_year: Optional[int] = None,
 ) -> List[CzTaxItem]:
     """One item per FX conversion — the disposal of foreign currency.
 
@@ -169,6 +171,9 @@ def _build_currency_items(
     recognition = (config.currency_recognition if config
                    else CzCurrencyRecognition.NARROW)
     in_base = bool(config and config.currency_gains_in_tax_base)
+    seen_ids: set = set()
+    problems = (currency_gains.problems_for_year(tax_year)
+                if currency_gains is not None else [])
     for ev in financial_events:
         if not isinstance(ev, CurrencyConversionEvent):
             continue
@@ -201,6 +206,14 @@ def _build_currency_items(
         opening = (f"Pozbytí {disposed_amount} {disposed_currency} za "
                    f"{ev.to_amount} {ev.to_currency} (kurz {ev.exchange_rate}). ")
 
+        ev_on = parse_ibkr_date(ev.event_date)
+        realised_years = {r.realisation.on.year for r in realisations
+                          if r.realisation.on is not None}
+        # Only forward: settlement never precedes the trade.
+        belongs_to = (max(realised_years) if ev_on is not None and realised_years
+                      and max(realised_years) > ev_on.year else None)
+        seen_ids.add((ev.ibkr_transaction_id or "").strip())
+
         if currency_gains is None:
             item_gain = None
             note = opening + (
@@ -208,17 +221,42 @@ def _build_currency_items(
                 "(Statement of Funds). Částka v Kč je jen objem pozbytí "
                 "přepočtený denním kurzem ČNB, NE zisk. Posuďte ručně."
             )
-        elif not realisations:
+        elif problems:
+            # A ledger that does not replay to IBKR's own balances has a row
+            # dropped, doubled or out of order: none of its figures can be
+            # filed, so none enters the base (audit V12).
+            item_gain = None
+            note = opening + _UNTRUSTED_LEDGER_NOTE
+        elif belongs_to is not None:
+            # Settled in a later year than it was traded: under the settlement
+            # date it is realised -- and taxed -- in that year, whose run
+            # lists it (audit V13).
+            item_gain = None
+            settled = max(r.realisation.on for r in realisations)
+            note = opening + (
+                f"Vypořádáno až {settled}, takže se kurzový výsledek realizuje "
+                f"a zdaňuje v roce {belongs_to} (rozhodné je datum vypořádání) "
+                f"a uvádí se ve výpočtu toho roku. V tomto roce se nezdaňuje."
+            )
+        elif not recognised and currency_gains.drew_on_debt(ev.ibkr_transaction_id):
             # Nothing of this conversion came out of a holding: the currency
             # given up was itself borrowed, so the taxpayer disposed of nothing
             # he owned. That is a determinate nil under §10, not an unknown —
-            # drawing loan principal is not income (§3/4/b ZDP).
+            # drawing loan principal is not income (§3/4/b ZDP). Only when the
+            # ledger shows the draw (audit V11); a fee sharing the legs' id
+            # that came from held currency does not make it unknown.
             item_gain = Decimal("0")
+            note = opening + _BORROWED_NOTE
+        elif not realisations:
+            # The ledger never saw this conversion: no TransactionID, or one
+            # the Statement of Funds does not carry. That is not the "borrowed
+            # currency" nil above -- the result is unknown (audit V11).
+            item_gain = None
             note = opening + (
-                "Z §10 nevzniká příjem — pozbytá měna nepocházela z držených "
-                "vrstev, nýbrž z úvěru u brokera (čerpání jistiny není příjem, "
-                "§3 odst. 4 písm. b) ZDP). Kurzový výsledek se projeví až při "
-                "splátce úvěru a je veden zvlášť. Posuďte ručně."
+                f"Kurzový rozdíl NELZE URČIT — převod (TransactionID "
+                f"{ev.ibkr_transaction_id or 'chybí'}) se v hotovostní knize "
+                f"(Statement of Funds) nenašel. Výsledek NENÍ nula; do základu "
+                f"nezahrnuto. Posuďte ručně."
             )
         elif not determined:
             item_gain = None
@@ -248,14 +286,95 @@ def _build_currency_items(
         if item_gain is not None:
             item.gain_loss_czk = item_gain
         item.tax_review_status = (
-            CzTaxReviewStatus.RESOLVED if item.included_in_tax_base
+            CzTaxReviewStatus.RESOLVED
+            if item.included_in_tax_base or (
+                belongs_to is not None and not problems)
             else CzTaxReviewStatus.PENDING_MANUAL_REVIEW
         )
         item.tax_review_note = note
         if fx is not None and czk is None:
             item.fx_conversion_failed = True
         items.append(item)
+
+    if currency_gains is not None and tax_year is not None:
+        carried = currency_gains.realised_in_year_from_earlier_trades(tax_year)
+        for tid, realisations in sorted(carried.items()):
+            if tid in seen_ids:
+                continue
+            items.append(_currency_item_settled_this_year(
+                tid, realisations, recognition, in_base, today,
+                untrusted=bool(problems)))
     return items
+
+
+_BORROWED_NOTE = (
+    "Z §10 nevzniká příjem — pozbytá měna nepocházela z držených "
+    "vrstev, nýbrž z úvěru u brokera (čerpání jistiny není příjem, "
+    "§3 odst. 4 písm. b) ZDP). Kurzový výsledek se projeví až při "
+    "splátce úvěru a je veden zvlášť. Posuďte ručně."
+)
+
+_UNTRUSTED_LEDGER_NOTE = (
+    "Kurzový rozdíl nelze použít — hotovostní kniha (Statement of "
+    "Funds) nesouhlasí se zůstatky, které uvádí IBKR, takže FIFO nad "
+    "hotovostí je nespolehlivé. Do základu NEZAHRNUTO; NEPODÁVAT, "
+    "dokud se kniha neopraví. Posuďte ručně."
+)
+
+
+def _currency_item_settled_this_year(tid, realisations, recognition, in_base,
+                                     today, untrusted=False) -> CzTaxItem:
+    """The item of a conversion traded in an earlier year and settled in this
+    one (audit V13): realised -- and taxed -- now, though no event of this
+    year's statements brings it in. Built from the ledger's own rows."""
+    first = realisations[0].realisation
+    settled = max(r.realisation.on for r in realisations)
+    recognised = [r for r in realisations if r.recognised_under(recognition)]
+    determined = [r for r in recognised if r.is_determined]
+    quantity = sum((r.realisation.quantity for r in realisations), Decimal("0"))
+    booked = getattr(first.source_record, "date", None)
+    opening = (f"Pozbytí {quantity} {first.currency} převodem obchodovaným "
+               f"{booked} a vypořádaným {settled} (TransactionID {tid}). ")
+    if untrusted:
+        item_gain = None
+        note = opening + _UNTRUSTED_LEDGER_NOTE
+    elif recognised and len(determined) == len(recognised):
+        item_gain = sum((r.gain_czk for r in determined), Decimal("0"))
+        note = opening + (
+            f"Kurzový rozdíl {item_gain:+.2f} Kč patří do tohoto roku — "
+            f"rozhodné je datum vypořádání. "
+            + ("Zahrnuto do základu daně." if in_base else
+               "Do základu daně zatím NEZAHRNUTO. Posuďte ručně.")
+        )
+    else:
+        item_gain = None
+        note = opening + _undetermined_reason_cz(
+            [r for r in recognised if not r.is_determined] or recognised,
+            today or date.today())
+    movement = [r.realisation.movement_value for r in realisations]
+    item = CzTaxItem(
+        item_type=CzTaxItemType.CURRENCY_CONVERSION,
+        section=CzTaxSection.CZ_10_CURRENCY,
+        source_event_id=uuid.uuid5(uuid.NAMESPACE_OID, f"cz-fx-settled:{tid}"),
+        event_date=settled.isoformat(),
+        original_amount=quantity,
+        original_currency=first.currency,
+        amount_czk=(sum(movement, Decimal("0"))
+                    if all(m is not None for m in movement) else None),
+        asset_symbol=f"{first.currency}.?",
+    )
+    item.is_taxable = bool(in_base and item_gain is not None)
+    item.is_exempt = False
+    item.included_in_tax_base = bool(in_base and item_gain is not None)
+    item.qualifies_for_annual_limit = False
+    if item_gain is not None:
+        item.gain_loss_czk = item_gain
+    item.tax_review_status = (
+        CzTaxReviewStatus.RESOLVED if item.included_in_tax_base
+        else CzTaxReviewStatus.PENDING_MANUAL_REVIEW
+    )
+    item.tax_review_note = note
+    return item
 
 
 def _undetermined_reason_cz(undetermined, today: date) -> str:
