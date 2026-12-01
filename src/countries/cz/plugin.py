@@ -160,6 +160,7 @@ class CzechTaxAggregator:
             home_currency=self.config.home_currency,
             currency_gains=currency_gains,
             config=self.config,
+            tax_year=tax_year,
         )
 
         # --- Phase 2: Apply time test (sets taxability fields in-place) ---
@@ -310,19 +311,46 @@ class CzechTaxAggregator:
         # §10 netting summary (from loss_offsetting module)
         netting_items = netting.to_line_items(cur)
         cz10_notes = ["§10/4 expenses: acquisition costs, trade commissions and transaction taxes (e.g. stamp duty) are already reflected in cost basis / net proceeds per item; additional external expenses directly attributable to the sale (if any) must be added manually"]
-        # Counted the same way the items are built, or the note would promise
-        # more rows than the review page shows: giving up the home currency to
-        # buy a foreign one realises nothing.
+        # The items themselves, so the note promises exactly the rows the
+        # review page shows -- including a conversion traded last year and
+        # settled in this one, which no event of this year brings in (V13).
         conversion_count = sum(
-            1 for ev in financial_events
+            1 for it in items
+            if it.item_type is CzTaxItemType.CURRENCY_CONVERSION
+        )
+        # Conversions the cash ledger never saw (no TransactionID, or one the
+        # Statement of Funds does not carry): their result is unknown, not the
+        # nil of a conversion paid from borrowed currency (audit V11).
+        unmatched = [] if currency_gains is None else [
+            ev for ev in financial_events
             if isinstance(ev, CurrencyConversionEvent)
             and is_foreign_currency_disposal(ev, self.config.home_currency)
-        )
+            and not currency_gains.for_transaction(ev.ibkr_transaction_id)
+            and not currency_gains.drew_on_debt(ev.ibkr_transaction_id)
+        ]
         if conversion_count:
             cz10_notes.append(self._currency_note(
                 conversion_count, currency_gains, tax_year, netting,
+                unmatched=unmatched,
             ))
             logger.warning(cz10_notes[-1])
+        untrusted = (currency_gains.problems_for_year(tax_year)
+                     if currency_gains is not None else [])
+        if conversion_count and untrusted:
+            # Its own section, so the run is counted as incomplete (V06/X28)
+            # like the other cases that leave amounts out of the tax (V12).
+            sections["currency_ledger_mismatch"] = TaxResultSection(
+                section_key="currency_ledger_mismatch",
+                label="Hotovostní kniha nesouhlasí se zůstatky IBKR",
+                line_items={"item_count": Decimal(conversion_count)},
+                notes=[
+                    f"REVIEW REQUIRED — DO NOT FILE: the cash ledger does not "
+                    f"replay to IBKR's own balances ({len(untrusted)} mismatch(es) "
+                    f"up to this year, first: {untrusted[0]}), so none of the "
+                    f"{conversion_count} currency conversion(s) of this year has "
+                    "an FX result in the §10 base."
+                ],
+            )
 
         sections["cz_10_summary"] = TaxResultSection(
             section_key="cz_10_summary",
@@ -405,7 +433,7 @@ class CzechTaxAggregator:
         )
 
     def _currency_note(self, conversion_count, currency_gains, tax_year,
-                       netting=None, today=None) -> str:
+                       netting=None, today=None, unmatched=()) -> str:
         """The §10 currency line of the review page.
 
         Says what the outcome IS, not what the question was. "REVIEW REQUIRED"
@@ -422,14 +450,19 @@ class CzechTaxAggregator:
                 "with the amount disposed of and its CZK volume at the day's rate. "
                 "Download the Statement of Funds slot to have the gains computed."
             )
-        if currency_gains.ledger_problems:
+        problems = currency_gains.problems_for_year(tax_year)
+        if problems:
+            # None of its figures enters the base (audit V12) -- and the gains
+            # left out may be taxable, so the result must not be filed.
             return (
-                f"REVIEW REQUIRED: {conversion_count} currency conversion(s) found, "
+                f"REVIEW REQUIRED — DO NOT FILE: {conversion_count} currency "
+                f"conversion(s) found, "
                 f"but the cash ledger does not replay to IBKR's own balances "
-                f"({len(currency_gains.ledger_problems)} mismatch(es), first: "
-                f"{currency_gains.ledger_problems[0]}). No FX gain from it can be "
+                f"({len(problems)} mismatch(es), first: "
+                f"{problems[0]}). No FX gain from it can be "
                 "trusted — a dropped, duplicated or misordered row is exactly what "
-                "makes a currency FIFO silently wrong. Assess manually."
+                "makes a currency FIFO silently wrong — so none of them is in the "
+                "§10 base. Fix the Statement of Funds, or assess manually."
             )
 
         active = self.config.currency_recognition
@@ -477,6 +510,16 @@ class CzechTaxAggregator:
             )
         parts.extend(_undetermined_parts(undetermined,
                                          today or datetime.date.today()))
+        if unmatched:
+            listed = ", ".join(
+                f"{ev.event_date} (transaction {ev.ibkr_transaction_id or 'none'})"
+                for ev in unmatched)
+            parts.append(
+                f"REVIEW REQUIRED: {len(unmatched)} conversion(s) are not in the "
+                f"cash ledger at all — {listed}: no TransactionID, or one the "
+                "Statement of Funds does not carry. Their FX result is unknown, "
+                "not zero, and is not in the base."
+            )
         parts.append(
             "Not carved out automatically: FX on a demonstrably regulated "
             "European market would need its own classification and cannot be "

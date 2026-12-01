@@ -455,7 +455,14 @@ _ACCOUNT_COLUMNS = ("ClientAccountID", "AccountId", "AccountAlias")
 #     2026 is 1 762 812 CZK (2027: 1 859 868) instead of the 2025 value, and
 #     a year missing from that table says so. Same statements, a different
 #     result wherever a rate is missing or the base passes the threshold.
-_FINGERPRINT_VERSION = "v12"
+# v13: the §10 currency book (audit 2026-11, group B). Rows of one currency
+#     keep their own file order within a day instead of following another
+#     currency's block; a conversion the ledger never saw is unknown instead
+#     of a nil from borrowed currency; a ledger that does not replay to IBKR's
+#     balances keeps every FX result out of the base; a conversion traded in
+#     December and settled in January is taxed in January's year; the form
+#     carries the currency kind in §10 and in its total (ř. 40).
+_FINGERPRINT_VERSION = "v13"
 
 # Czech gloss for the shared AssetClassifier dialog labels (German origin).
 # Keyed on the exact label from AssetClassifier.classification_options() —
@@ -489,13 +496,15 @@ YEAR_SETTLE_DAYS = 7
 def _missing_amount_count(exported: Dict[str, Any]) -> int:
     """How many amounts an exported result lacks for want of a rate.
 
-    The counts of its two blocking sections: items with no CZK amount, and
-    trades the FIFO left out with no EUR value (audit X24/X01).
+    The counts of its blocking sections: items with no CZK amount, trades
+    the FIFO left out with no EUR value (audit X24/X01), and currency
+    conversions whose FX result a mismatched cash ledger kept out (V12).
     """
     sections = exported.get("sections") or {}
     total = 0
     for key, line in (("fx_conversion_failed", "item_count"),
-                      ("trades_without_eur_value", "trade_count")):
+                      ("trades_without_eur_value", "trade_count"),
+                      ("currency_ledger_mismatch", "item_count")):
         value = ((sections.get(key) or {}).get("line_items") or {}).get(line)
         if value is not None:
             total += int(Decimal(str(value)))
@@ -1393,10 +1402,11 @@ class RunService:
                 f"{mode_names.get(m, m)}: {s['missing_amount_count']}"
                 for m, s in summary.items() if s.get("missing_amount_count"))
             meta["notes"].append(
-                f"Chybí kurz ({affected}) — částky těchto položek či obchodů "
-                f"v dani nejsou a daň v tomto režimu je podhodnocená, výsledek "
-                f"v něm NEPODÁVAT. Přepočítejte, až budou kurzy dostupné; do té "
-                f"doby se tento výsledek znovu nepoužije."
+                f"V dani chybí částky ({affected}) — chybí kurz, nebo hotovostní "
+                f"kniha nesouhlasí se zůstatky IBKR (viz kontrolu výsledku). Daň "
+                f"v tomto režimu je podhodnocená, výsledek v něm NEPODÁVAT. "
+                f"Přepočítejte po nápravě; do té doby se tento výsledek znovu "
+                f"nepoužije."
             )
         dump_json(meta, run_dir / "meta.json")
         logger.info(f"Run {run_id} finished in {meta['duration_s']} s.")
@@ -4733,7 +4743,7 @@ class RunService:
     _COMPARE_LIABILITY_KEYS = (
         "taxable_dividends_czk", "taxable_interest_czk",
         "taxable_securities_net_czk", "taxable_options_net_czk",
-        "combined_taxable_base_czk", "gross_czech_tax_czk",
+        "taxable_currency_net_czk", "combined_taxable_base_czk", "gross_czech_tax_czk",
         "final_creditable_ftc_czk", "final_czech_tax_after_credit_czk",
     )
 

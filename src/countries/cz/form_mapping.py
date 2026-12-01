@@ -220,10 +220,32 @@ def build_form_mapping(
         official_line_ref="Příloha 2, tabulka §10 – druh F (jiné ostatní příjmy), kód „z“",
         note="Po kompenzaci zisků a ztrát; záporný výsledek = 0 pro DZD" if opt_net_raw < ZERO else None,
     ))
+    # The currency kind enters the base like the other two (tax_liability adds
+    # it to the combined base), so the form has to carry it, or ř. 40 falls
+    # short of the base the tax was computed from (audit V01). Already floored
+    # at zero and zeroed by the occasional-income exemption.
+    fx_net = getattr(netting, "currency", None) if netting else None
+    fx_val = (liability.taxable_currency_net if liability
+              else (fx_net.net_taxable if fx_net is not None else ZERO))
+    if fx_val > ZERO or (fx_net is not None and fx_net.item_count_total):
+        fx_note = None
+        if fx_net is not None and fx_net.exempt_occasional:
+            fx_note = ("Osvobozeno – kladné kurzové zisky nepřesáhly limit "
+                       "příležitostného příjmu")
+        elif fx_net is not None and fx_net.unutilized_loss > ZERO:
+            fx_note = "Čistá ztráta; k rozdílu se nepřihlíží (§10 odst. 4), do DZD 0"
+        sec10.lines.append(CzFormLine(
+            code="CZ_DAP_10_CURRENCY",
+            label="Směna cizí měny – čistý zdanitelný výsledek",
+            value=q(fx_val),
+            # The form has no letter of its own for currency exchange.
+            official_line_ref="Příloha 2, tabulka §10 – druh F (jiné ostatní příjmy)",
+            note=fx_note,
+        ))
     sec10.lines.append(CzFormLine(
         code="CZ_DAP_10_TOTAL",
         label="Dílčí základ §10 celkem",
-        value=q(sec_val + opt_val),
+        value=q(sec_val + opt_val + fx_val),
         official_line_ref="Příloha 2, ř. 209 → ř. 40 DAP",
     ))
 

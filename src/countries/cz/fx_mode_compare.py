@@ -33,7 +33,8 @@ _FINAL_LINE = "final_czech_tax_after_credit_czk"
 # not wrong in a way both sides share, but absent from one side. Comparing
 # such a tax with another says nothing about which choice is cheaper
 # (audit V06): either side can come out lower for that reason alone.
-INCOMPLETE_SECTION_KEYS = ("fx_conversion_failed", "trades_without_eur_value")
+INCOMPLETE_SECTION_KEYS = ("fx_conversion_failed", "trades_without_eur_value",
+                           "currency_ledger_mismatch")
 
 INCOMPLETE_VERDICT_CS = (
     "Verdikt se nevydává: v některé variantě chybí kurz a část částek v dani "

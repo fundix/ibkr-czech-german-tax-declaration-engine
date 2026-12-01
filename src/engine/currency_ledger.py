@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from datetime import date as date_type
 from decimal import Decimal
 from enum import Enum, auto
-from typing import Callable, Deque, Dict, Iterable, List, Optional
+from typing import Callable, Deque, Dict, Iterable, List, Optional, Tuple
 
 from src.parsers.raw_models import RawStatementOfFundsRecord
 from src.utils.type_utils import parse_ibkr_date
@@ -87,9 +87,9 @@ def plan_movements(
 
     Three rules, all from the same ruling:
 
-    * **A conversion is atomic.** Its rows take one shared date and stay
-      contiguous, so nothing can be consumed between the two sides of a single
-      exchange. Under ``SETTLE_DATE`` this costs nothing — on the book this was
+    * **A conversion is atomic.** Its rows take one shared date, so nothing
+      can be consumed between the two sides of a single exchange; within each
+      currency they keep their place in the file. Under ``SETTLE_DATE`` this costs nothing — on the book this was
       built against, 0 of 89 conversions had legs settling on different days,
       while 19 had legs *booked* on different days. Those 19 are a reporting
       artefact: the execution-level ``trades.csv`` carries a single TradeDate
@@ -117,14 +117,17 @@ def plan_movements(
             group = group or f"row:{index}"
         planned.append(PlannedMovement(record=rec, on=on, group=group))
 
-    # Stable sort keeps file order inside a date, and anchoring each group at
-    # its earliest member keeps a conversion's rows together.
-    anchor: Dict[str, int] = {}
-    for i, p in enumerate(planned):
-        anchor.setdefault(p.group, i)
+    # Each row keeps its OWN place in the file within its date. The FIFO runs
+    # per currency, and within one currency the statement already lists a
+    # conversion's rows (a leg and its commission) next to each other. An
+    # anchor at the group's earliest row -- which sits in ANOTHER currency's
+    # block -- let a leg jump ahead of same-day rows of its own currency that
+    # precede it in the file, so it could consume a layer they were owed
+    # (audit X11).
+    order = {id(p): i for i, p in enumerate(planned)}
     return sorted(
         planned,
-        key=lambda p: (p.on is None, p.on or date_type.min, anchor[p.group]),
+        key=lambda p: (p.on is None, p.on or date_type.min, order[id(p)]),
     )
 
 
@@ -261,6 +264,10 @@ class CurrencyLedger:
         # Only the earliest opening balance per currency is honoured; see
         # seed_opening_balance for why re-seeding would be a revaluation.
         self._seeded: set = set()
+        # Transactions that drew foreign currency below zero (borrowed from
+        # the broker). A conversion that realised nothing is a determinate
+        # nil only if it is here; otherwise the ledger never saw it (audit V11).
+        self.drawn_source_ids: set = set()
 
     # ------------------------------------------------------------------
     # Reading the state
@@ -396,6 +403,8 @@ class CurrencyLedger:
                 quantity=shortfall, opened_on=on, rate=rate,
                 source_id=source_id, activity=activity,
             ))
+            if source_id and cur != self.home_currency:
+                self.drawn_source_ids.add(source_id)
         return realisations
 
     def _incoming(self, cur, quantity, on, rate, activity, source_id, rec=None):
@@ -466,6 +475,14 @@ class CurrencyLedger:
 def verify_against_statement(
     records: Iterable[RawStatementOfFundsRecord],
 ) -> List[str]:
+    """The messages of ``verify_against_statement_details``."""
+    return [message for _cur, _on, message
+            in verify_against_statement_details(records)]
+
+
+def verify_against_statement_details(
+    records: Iterable[RawStatementOfFundsRecord],
+) -> List[Tuple[str, Optional[date_type], str]]:
     """Check that summing the rows reproduces IBKR's own ``Balance`` column.
 
     The statement carries a running balance on every movement row, so a
@@ -475,11 +492,13 @@ def verify_against_statement(
     FIFO silently produces wrong gains — so callers should treat any returned
     message as a reason not to publish a figure.
 
-    Returns one message per mismatch; an empty list is a clean bill.
+    Returns ``(currency, date, message)`` per mismatch -- the currency and
+    date let a caller tell a mismatch that can touch a result from one that
+    cannot; an empty list is a clean bill.
     """
     running: Dict[str, Decimal] = {}
     seeded: set = set()
-    problems: List[str] = []
+    problems: List[Tuple[str, Optional[date_type], str]] = []
     for rec in records:
         cur = (rec.currency_primary or "").upper()
         if not cur:
@@ -493,8 +512,9 @@ def verify_against_statement(
             continue
         running[cur] = running.get(cur, ZERO) + (rec.amount or ZERO)
         if rec.balance is not None and running[cur] != rec.balance:
-            problems.append(
+            problems.append((
+                cur, parse_ibkr_date(rec.date),
                 f"{cur} {rec.date}: replay gives {running[cur]}, statement "
-                f"says {rec.balance} (transaction {rec.transaction_id})"
-            )
+                f"says {rec.balance} (transaction {rec.transaction_id})",
+            ))
     return problems

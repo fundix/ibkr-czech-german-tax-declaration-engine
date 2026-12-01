@@ -39,7 +39,7 @@ from src.engine.currency_ledger import (
     MovementDateField,
     Realisation,
     RealisationKind,
-    verify_against_statement,
+    verify_against_statement_details,
 )
 from src.parsers.raw_models import RawStatementOfFundsRecord
 from src.parsers.statement_of_funds_parser import conversions
@@ -117,6 +117,56 @@ class CzCurrencyGains:
     #: column. Non-empty means the reconstruction is not trustworthy and no
     #: figure from it should be published.
     ledger_problems: List[str] = field(default_factory=list)
+    #: The year of each problem above (None when the row had no date).
+    ledger_problem_years: List[Optional[int]] = field(default_factory=list)
+    #: Transactions that drew a foreign currency below zero -- borrowed from
+    #: the broker rather than disposed of (see ``drew_on_debt``).
+    drawn_source_ids: set = field(default_factory=set)
+
+    def problems_for_year(self, year: Optional[int]) -> List[str]:
+        """The ledger problems that can touch the results of *year*.
+
+        A mismatch after the year cannot change its FIFO -- in a multi-year
+        book the open current year must not block filing a closed one.
+        """
+        if year is None or len(self.ledger_problem_years) != len(self.ledger_problems):
+            return list(self.ledger_problems)
+        return [msg for msg, y in zip(self.ledger_problems, self.ledger_problem_years)
+                if y is None or y <= year]
+
+    def drew_on_debt(self, transaction_id: str) -> bool:
+        """Whether this transaction is in the ledger as a draw on debt.
+
+        Only then is "nothing realised" a determinate nil. A conversion the
+        ledger never saw (no or a different TransactionID, a row missing from
+        the Statement of Funds) realised nothing either -- but there the
+        result is unknown, not zero (audit V11).
+        """
+        tid = (transaction_id or "").strip()
+        return bool(tid) and tid in self.drawn_source_ids
+
+    def realised_in_year_from_earlier_trades(
+        self, year: int,
+    ) -> Dict[str, List[CzCurrencyRealisation]]:
+        """Conversion legs realised in *year* but booked in an earlier one.
+
+        Under the settlement date a conversion traded on 30 December and
+        settled on 2 January is realised in January (audit V13). Its trade
+        belongs to the earlier year's statements, so no event of *year*
+        brings it in: these are its realisations, by transaction id.
+        """
+        out: Dict[str, List[CzCurrencyRealisation]] = {}
+        for r in self.realisations:
+            rec = r.realisation.source_record
+            booked = parse_ibkr_date(getattr(rec, "date", None)) if rec else None
+            if (r.is_conversion_leg
+                    and r.realisation.kind is RealisationKind.LONG_DISPOSAL
+                    and r.realisation.on is not None
+                    and r.realisation.on.year == year
+                    and booked is not None and booked.year < year
+                    and r.realisation.source_id):
+                out.setdefault(r.realisation.source_id, []).append(r)
+        return out
 
     def for_transaction(self, transaction_id: str) -> List[CzCurrencyRealisation]:
         """The realisations belonging to one IBKR transaction.
@@ -181,7 +231,12 @@ def compute_currency_gains(
     draw of a debt repaid now.
     """
     records = list(records)
-    problems = verify_against_statement(records)
+    # The home currency realises nothing, so a mismatch there cannot make an
+    # FX result wrong; it is logged, not held against the results.
+    home = home_currency.upper()
+    details = [d for d in verify_against_statement_details(records)
+               if d[0] != home]
+    problems = [message for _cur, _on, message in details]
     if problems:
         logger.error(
             "Statement of Funds does not replay to IBKR's own balances (%d "
@@ -209,12 +264,16 @@ def compute_currency_gains(
 
     ledger = CurrencyLedger(rate_lookup=rate_lookup, home_currency=home_currency,
                             date_field=date_field)
-    out = CzCurrencyGains(ledger_problems=problems)
+    out = CzCurrencyGains(
+        ledger_problems=problems,
+        ledger_problem_years=[on.year if on else None for _cur, on, _m in details],
+    )
     for realisation in ledger.replay(records, conversion_legs, conversion_dates):
         out.realisations.append(CzCurrencyRealisation(
             realisation=realisation,
             is_conversion_leg=id(realisation.source_record) in leg_records,
         ))
+    out.drawn_source_ids = set(ledger.drawn_source_ids)
     return out
 
 
