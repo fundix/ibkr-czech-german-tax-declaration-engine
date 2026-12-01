@@ -42,6 +42,10 @@
       {% if run.summary.daily and run.summary.daily.pending_review_count %}
       <p><span class="badge warn">{{ run.summary.daily.pending_review_count }} k revizi</span></p>
       {% endif %}
+      {# The card shows the daily figures, so it warns about the daily side. #}
+      {% if run.summary.daily and run.summary.daily.missing_amount_count %}
+      <p><span class="badge warn" title="U některých položek chybí kurz, jejich částky v dani nejsou a daň je podhodnocená. Přepočítejte, až budou kurzy dostupné.">chybí kurzy — nepodávat</span></p>
+      {% endif %}
       {% if run.computed_before_year_settled or run.unsettled_statements_from %}
       <p><span class="badge warn" title="Výpočet nebo výpisy jsou z doby, kdy rok ještě nebyl uzavřený — stáhněte výpisy znovu a přepočítejte.">neúplný rok — přepočítat</span></p>
       {% elif run.computed_by_older_version %}

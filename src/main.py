@@ -218,6 +218,12 @@ def main_application():
                 if matrix.best_cell is not None and matrix.best_result is not None:
                     fx, method_value = matrix.best_cell
                     cz_exports = [(f"{fx}.{method_value}", matrix.best_result)]
+                elif matrix.incomplete and wants_export:
+                    logger.warning(
+                        "No CZ export written: amounts are missing from the tax "
+                        "of at least one cell (no FX rate), so there is no "
+                        "cheapest cell to export."
+                    )
                 force_suffix = True
             elif cz_fx_mode == "compare":
                 comparison = run_cz_compare(processing_results, args.tax_year)

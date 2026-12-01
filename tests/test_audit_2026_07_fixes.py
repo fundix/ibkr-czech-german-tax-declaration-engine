@@ -1685,7 +1685,8 @@ class TestM2ThresholdPerYear:
 
     def test_unknown_year_falls_back_to_nearest_earlier(self):
         cfg = CzTaxConfig()
-        assert cfg.elevated_rate_threshold_for_year(2027) == Decimal("1676052")
+        # The latest year in the table stands in for a later one.
+        assert cfg.elevated_rate_threshold_for_year(2030) == Decimal("1859868")
 
     def test_explicit_override_wins(self):
         cfg = CzTaxConfig(elevated_rate_threshold_czk=Decimal("100000"))

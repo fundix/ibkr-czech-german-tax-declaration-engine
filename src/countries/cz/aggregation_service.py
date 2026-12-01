@@ -91,7 +91,63 @@ def run_cz_aggregation(
         getattr(processing_results, "option_events_closed_at_zero", None) or [])
     if closed_at_zero is not None:
         result.sections[closed_at_zero.section_key] = closed_at_zero
+    no_eur = trades_without_eur_value_section(
+        getattr(processing_results, "trades_without_eur_value", None) or [])
+    if no_eur is not None:
+        result.sections[no_eur.section_key] = no_eur
     return result
+
+
+def trades_without_eur_value_section(
+    trades: List[Dict[str, Any]],
+) -> Optional[TaxResultSection]:
+    """A blocking review section for events the FIFO left out, or None.
+
+    An event whose EUR value enrichment could not compute (no ECB rate for
+    its currency and day) is skipped by the ledger (audit X01): a sale or a
+    cash merger drops out of the results, a stock dividend's income is
+    missing, a purchase leaves no lot so that a later sale is matched against
+    the wrong lots. Until now only a log line said so. Events of earlier
+    years count only when their replay built the opening lots (the ledger
+    marks them ``opening_lots`` and forgets the others).
+    """
+    if not trades:
+        return None
+
+    def _row(t: Dict[str, Any]) -> str:
+        return (
+            f"{t.get('symbol') or '?'}: {t.get('side')} of {t.get('quantity')}"
+            + (f" (in {t['currency']})" if t.get("currency") else "")
+            + f" on {t.get('event_date')}, transaction {t.get('transaction_id') or '?'}"
+        )
+
+    this_year = [t for t in trades if not t.get("opening_lots")]
+    earlier = [t for t in trades if t.get("opening_lots")]
+    parts = [
+        f"REVIEW REQUIRED — DO NOT FILE: {len(trades)} event(s) could not be "
+        "converted to EUR (no ECB rate) and were left out of the lot matching."
+    ]
+    if this_year:
+        parts.append(
+            "In the tax year — " + "; ".join(_row(t) for t in this_year) + ". "
+            "A sale or cash merger left out is missing from the results, a stock "
+            "dividend's income is missing, and a purchase left out has no lot, so "
+            "a later sale of the same security is matched against the wrong lots."
+        )
+    if earlier:
+        parts.append(
+            "In the history replayed to build the opening lots — "
+            + "; ".join(_row(t) for t in earlier) + ". "
+            "The opening lots of those securities (their costs, dates or "
+            "quantities) may be wrong."
+        )
+    parts.append("Re-run once the rates are available.")
+    return TaxResultSection(
+        section_key="trades_without_eur_value",
+        label="Události vynechané z párování (chybí kurz)",
+        line_items={"trade_count": Decimal(len(trades))},
+        notes=[" ".join(parts)],
+    )
 
 
 def option_events_closed_at_zero_section(

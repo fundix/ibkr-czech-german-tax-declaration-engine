@@ -78,6 +78,8 @@ class CzTaxConfig:
         2023: Decimal("1935552"),   # 48 × 40 324
         2024: Decimal("1582812"),   # 36 × 43 967
         2025: Decimal("1676052"),   # 36 × 46 557
+        2026: Decimal("1762812"),   # 36 × 48 967
+        2027: Decimal("1859868"),   # 36 × 51 663
     })
 
     # --- Separate tax base for foreign §8 income (§16a ZDP) ---
@@ -114,6 +116,17 @@ class CzTaxConfig:
             return table[known[-1]]
         earlier = [y for y in known if y < tax_year]
         return table[earlier[-1]] if earlier else table[known[0]]
+
+    def elevated_rate_threshold_is_guessed(self, tax_year: Optional[int]) -> bool:
+        """True when the threshold of *tax_year* is a fallback, not the law.
+
+        The tax result says so in a review note (audit V03): the threshold
+        moves every year, and a stale one taxes part of a base above it at
+        23 % instead of 15 % without anything looking wrong.
+        """
+        return (self.elevated_rate_threshold_czk is None
+                and tax_year is not None
+                and tax_year not in self.elevated_rate_thresholds_by_year)
 
     # --- §4 odst. 1 ZDP letter designations ---
     # The letters are renumbered by amendments, and the citation reaches

@@ -89,9 +89,8 @@ class MergerCashProcessor(EventProcessor):
             return []
         try:
             logger.info(f"Processing {event.event_type.name} for asset {ledger.asset_internal_id} on {event.event_date} (ID: {event.event_id}). Cash/Share: {event.cash_per_share_eur} EUR")
-            if event.cash_per_share_eur is None:
-                 logger.error(f"Cash Merger event {event.event_id} is missing cash_per_share_eur. Cannot process.")
-                 return []
+            # A missing EUR value is recorded (and the event skipped) by the
+            # ledger itself, so the result names it (audit X01).
             realized_gains_losses = ledger.consume_all_lots_for_cash_merger(event)
             logger.info(f"Cash Merger generated {len(realized_gains_losses)} RealizedGainLoss records.")
             return realized_gains_losses

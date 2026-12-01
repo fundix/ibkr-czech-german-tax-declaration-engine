@@ -304,7 +304,8 @@ cached runs are recomputed rather than served.
 |------|--------|
 | Base rate: 15% | **IMPLEMENTED** — configurable |
 | Elevated rate: 23% above threshold | **IMPLEMENTED** — configurable |
-| Default threshold: CZK 1,935,552 (2024 value) | **IMPLEMENTED** — configurable |
+| Threshold per year: 36 × the average wage (2024: CZK 1,582,812; 2025: 1,676,052; 2026: 1,762,812; 2027: 1,859,868) | **IMPLEMENTED** — `elevated_rate_thresholds_by_year`, or an explicit `elevated_rate_threshold_czk`. A year missing from the table takes the nearest earlier value and says so in a REVIEW note on the liability |
+| Amounts with no rate (no ČNB rate for an item; no ECB rate for a trade, a cash merger or a stock dividend) | **BLOCKS FILING** — such an amount counts as zero in every total, so the tax is understated. The result names them in the sections `fx_conversion_failed` ("Položky bez přepočtu na Kč") and `trades_without_eur_value` ("Události vynechané z párování"); an event of an earlier year counts only when its replay built the opening lots. The FX-mode and pairing comparisons then give no verdict, and the web app never reuses such a run from its compute cache |
 | Combined base = dividends + interest + max(0, sec_net) + max(0, opt_net) | **IMPLEMENTED** |
 | FTC finalization against CZ tax on foreign income | **IMPLEMENTED** |
 | `final_tax = gross_tax - final_creditable_ftc` | **IMPLEMENTED** |

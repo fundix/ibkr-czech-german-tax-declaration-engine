@@ -582,6 +582,9 @@ class FifoLedger:
         # None (missing FX rate). Each exclusion silently removes a taxable
         # trade from the results — the engine surfaces the total at the end.
         self.dropped_unenriched_events: int = 0
+        # One entry per such trade (date, TransactionID, side, quantity), so
+        # the result can name them in a blocking review note (audit X01).
+        self.dropped_unenriched_details: List[dict] = []
 
         if self.asset_category == AssetCategory.INVESTMENT_FUND and self.fund_type is None:
             logger.warning(f"FifoLedger for Investment Fund {asset_internal_id} initialized without a specific fund_type. Defaulting to InvestmentFundType.NONE. This may impact tax calculations if not intended.")
@@ -627,6 +630,11 @@ class FifoLedger:
         self.short_lots.clear()
         historical_simulation_inconsistent = False
         self._replayed_non_fifo_disposal = False
+        # Events of the replay that had no EUR value. They matter only if the
+        # replayed lots become the opening lots: not when the broker reports
+        # no position at the start of the year, nor when a fallback replaces
+        # the replay -- a 2021 trade then must not block filing 2026.
+        replay_gaps_from = len(self.dropped_unenriched_details)
         self.soy_lots_unverified = False
         # Whether the opening lots came from somewhere other than a clean
         # replay (a fallback, or a replay trimmed to the broker's quantity).
@@ -728,6 +736,7 @@ class FifoLedger:
 
         if reported_soy_qty == Decimal(0):
             logger.info(f"Asset {asset.get_classification_key()}: Reported SOY quantity is 0. Initializing with no lots.")
+            self._settle_replay_gaps(replay_gaps_from, replay_used=False)
             self._reset_bookkeeping()
             return
 
@@ -873,7 +882,21 @@ class FifoLedger:
             self.short_lots.sort(key=lambda lot: (parse_ibkr_date(lot.opening_date) or datetime.min.date(), numeric_tx_sort_key(lot.source_transaction_id)))
             if any((parse_ibkr_date(lot.opening_date) is None) for lot in self.short_lots):
                  raise ValueError(f"Unparseable opening date found in final SOY short lots for asset {self.asset_internal_id}.")
+        self._settle_replay_gaps(replay_gaps_from, replay_used=not use_fallback)
         self._reset_bookkeeping()
+
+    def _settle_replay_gaps(self, first: int, *, replay_used: bool) -> None:
+        """Keep the replay's events without EUR value only if the replayed
+        lots are the opening lots, marked as such; otherwise forget them."""
+        gaps = self.dropped_unenriched_details[first:]
+        if not gaps:
+            return
+        if replay_used:
+            for gap in gaps:
+                gap["opening_lots"] = True
+            return
+        del self.dropped_unenriched_details[first:]
+        self.dropped_unenriched_events -= len(gaps)
 
     def _reset_bookkeeping(self) -> None:
         """Start the tax year's bookkeeping: the opening lots get their own
@@ -1437,11 +1460,30 @@ class FifoLedger:
         if consumed_portions is not None:
             self.consumed_portions = list(consumed_portions)
 
+    def record_without_eur_value(self, event: FinancialEvent, side: str) -> None:
+        """Count and remember an event left out, or booked at zero, for want
+        of its EUR value (audit X01). Entries recorded while the opening lots
+        are rebuilt are kept only if the rebuilt lots are used, and are then
+        marked ``opening_lots`` -- see ``initialize_lots_from_soy``."""
+        self.dropped_unenriched_events += 1
+        quantity = getattr(event, "quantity", None)
+        if quantity is None:
+            quantity = getattr(event, "quantity_new_shares_received", None)
+        self.dropped_unenriched_details.append({
+            "asset_internal_id": self.asset_internal_id,
+            "event_date": event.event_date,
+            "transaction_id": (getattr(event, "ibkr_transaction_id", None)
+                               or getattr(event, "ca_action_id_ibkr", None)),
+            "side": side,
+            "quantity": quantity,
+            "currency": getattr(event, "local_currency", None),
+        })
+
     def add_long_lot(self, trade_event: TradeEvent):
         if trade_event.event_type != FinancialEventType.TRADE_BUY_LONG: return
         if trade_event.quantity is None or trade_event.quantity <= Decimal(0): return
         if trade_event.net_proceeds_or_cost_basis_eur is None:
-            self.dropped_unenriched_events += 1
+            self.record_without_eur_value(trade_event, "buy")
             logger.error(
                 f"BUY trade {trade_event.ibkr_transaction_id or trade_event.event_id} "
                 f"({trade_event.event_date}, qty {trade_event.quantity}) for asset {self.asset_internal_id} "
@@ -1479,7 +1521,7 @@ class FifoLedger:
         if trade_event.event_type != FinancialEventType.TRADE_SELL_SHORT_OPEN: return
         if trade_event.quantity is None or trade_event.quantity >= Decimal(0): return
         if trade_event.net_proceeds_or_cost_basis_eur is None:
-            self.dropped_unenriched_events += 1
+            self.record_without_eur_value(trade_event, "short sale")
             logger.error(f"Cannot add short lot for trade {trade_event.ibkr_transaction_id} - net_proceeds_or_cost_basis_eur is None (FX conversion failed). Trade EXCLUDED from FIFO.")
             return
         if not trade_event.ibkr_transaction_id:
@@ -1579,7 +1621,7 @@ class FifoLedger:
         if sale_event.event_type != FinancialEventType.TRADE_SELL_LONG: return []
         if sale_event.quantity is None or sale_event.quantity >= Decimal(0): return []
         if sale_event.net_proceeds_or_cost_basis_eur is None:
-            self.dropped_unenriched_events += 1
+            self.record_without_eur_value(sale_event, "sale")
             logger.error(
                 f"SELL trade {sale_event.ibkr_transaction_id or sale_event.event_id} "
                 f"({sale_event.event_date}, qty {sale_event.quantity}) for asset {self.asset_internal_id} "
@@ -1787,7 +1829,7 @@ class FifoLedger:
         if cover_event.event_type != FinancialEventType.TRADE_BUY_SHORT_COVER: return []
         if cover_event.quantity is None or cover_event.quantity <= Decimal(0): return []
         if cover_event.net_proceeds_or_cost_basis_eur is None:
-            self.dropped_unenriched_events += 1
+            self.record_without_eur_value(cover_event, "short cover")
             logger.error(
                 f"COVER trade {cover_event.ibkr_transaction_id or cover_event.event_id} "
                 f"({cover_event.event_date}) for asset {self.asset_internal_id} "
@@ -1949,6 +1991,7 @@ class FifoLedger:
 
     def consume_all_lots_for_cash_merger(self, event: CorpActionMergerCash) -> List[RealizedGainLoss]:
         if event.cash_per_share_eur is None:
+             self.record_without_eur_value(event, "cash merger")
              logger.error(f"Cash merger event {event.event_id} for asset {self.asset_internal_id} missing cash_per_share_eur. Cannot process.")
              return []
         if self.short_lots:
@@ -2065,6 +2108,9 @@ class FifoLedger:
             logger.info(f"Stock dividend event {event.event_id} for asset {self.asset_internal_id} has zero or negative new shares ({event.quantity_new_shares_received}). No lot added.")
             return
         if event.fmv_per_new_share_eur is None:
+            # The dividend income is missing from the result as well (the CZ
+            # item builder cannot value it): a blocking note, not a log line.
+            self.record_without_eur_value(event, "stock dividend")
             # Never lose quantity: a missing FMV must not make the shares
             # vanish from the ledger (a later sale would crash or realize
             # against wrong lots). Create a ZERO-cost lot and complain.

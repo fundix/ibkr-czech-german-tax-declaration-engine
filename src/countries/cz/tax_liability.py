@@ -429,6 +429,15 @@ def compute_tax_liability(
     result.base_rate = config.base_tax_rate
     result.elevated_rate = config.elevated_tax_rate
     result.threshold = config.elevated_rate_threshold_for_year(tax_year)
+    if has_fx and config.elevated_rate_threshold_is_guessed(tax_year):
+        notes.append(
+            f"REVIEW REQUIRED: the 23 % threshold for {tax_year} is not in the "
+            f"table (36 × the average wage set for that year) — "
+            f"{result.threshold} CZK of the nearest year was used instead. "
+            "Check the statutory value before filing if the base comes near it; "
+            "set elevated_rate_threshold_czk or extend "
+            "elevated_rate_thresholds_by_year."
+        )
 
     if has_fx:
         # §16 odst. 2 ZDP: tax is computed from the base rounded DOWN to
