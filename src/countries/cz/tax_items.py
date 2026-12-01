@@ -200,6 +200,15 @@ class CzTaxItem:
     # CZK figure never silently enters the tax base.
     fx_conversion_failed: bool = False
 
+    # --- What kind of payment an income row is, beyond its event type ---
+    # "payment_in_lieu" (a substitute payment for a dividend, V25),
+    # "return_of_capital" (IBKR's "Return of Capital", V24) and
+    # "payment_in_lieu_debit" (a substitute payment CHARGED to a short
+    # seller, X25). The figures of the first two are unchanged -- whether
+    # they are §8 income is a question for the tax advisor; the third is a
+    # cost, not negative income, and is kept out of §8.
+    income_kind: Optional[str] = None
+
     def total_wht_czk(self) -> Decimal:
         """Sum of all linked WHT amounts in CZK."""
         return sum(
@@ -249,6 +258,7 @@ class CzTaxItem:
         d["qualifies_for_annual_limit"] = self.qualifies_for_annual_limit
         d["exempt_due_to_annual_limit"] = self.exempt_due_to_annual_limit
         d["fx_conversion_failed"] = self.fx_conversion_failed
+        d["income_kind"] = self.income_kind
         # --- Source country: the event's own, else the first WHT record ---
         src_country = self.source_country
         if not src_country:

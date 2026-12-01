@@ -135,10 +135,17 @@ class AssetClassifier:
             return AssetCategory.PRIVATE_SALE_ASSET, InvestmentFundType.NONE # Changed from SECTION_23_ESTG_ASSET
         
         # Handle Options and CFDs
-        if cat_raw == "OPT":
+        # FOP (an option on a future) is an option; FUT is a derivative with a
+        # multiplier, which the CFD class carries. A warrant (WAR) is not
+        # assumed to be either a security or a derivative: PRIVATE_SALE_ASSET
+        # sends its disposals to manual review instead of silently granting
+        # the time test as a STOCK (audit X18).
+        if cat_raw in ("OPT", "FOP"):
             return AssetCategory.OPTION, InvestmentFundType.NONE
-        if cat_raw == "CFD":
+        if cat_raw in ("CFD", "FUT"):
             return AssetCategory.CFD, InvestmentFundType.NONE
+        if cat_raw == "WAR":
+            return AssetCategory.PRIVATE_SALE_ASSET, InvestmentFundType.NONE
 
         # Handle Stocks and Bonds
         if cat_raw == "STK" or sub_cat_raw == "COMMON" or sub_cat_raw == "PREFERRED":

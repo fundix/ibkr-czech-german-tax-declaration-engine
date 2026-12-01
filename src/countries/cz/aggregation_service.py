@@ -91,11 +91,41 @@ def run_cz_aggregation(
         getattr(processing_results, "option_events_closed_at_zero", None) or [])
     if closed_at_zero is not None:
         result.sections[closed_at_zero.section_key] = closed_at_zero
+    unread = input_issues_section(
+        getattr(processing_results, "input_issues", None) or [])
+    if unread is not None:
+        result.sections[unread.section_key] = unread
     no_eur = trades_without_eur_value_section(
         getattr(processing_results, "trades_without_eur_value", None) or [])
     if no_eur is not None:
         result.sections[no_eur.section_key] = no_eur
     return result
+
+
+def input_issues_section(issues: List[str]) -> Optional[TaxResultSection]:
+    """A review section for statement rows the run could not use, or None.
+
+    Rows rejected by validation, cash rows of a type nothing handles, and
+    a ticker merged across two identities used to reach only a log line
+    (audit V22/V26/V27). Each may hide an amount missing from the figures,
+    so the review page lists them.
+    """
+    if not issues:
+        return None
+    shown = issues[:20]
+    more = (f" … and {len(issues) - len(shown)} more (see the log)."
+            if len(issues) > len(shown) else "")
+    note = (
+        f"REVIEW REQUIRED: {len(issues)} statement row(s) or identifier(s) could "
+        f"not be used as they are — " + " | ".join(shown) + more +
+        " Check whether any of them carries an amount the figures need."
+    )
+    return TaxResultSection(
+        section_key="input_issues",
+        label="Nezpracované řádky výpisů",
+        line_items={"issue_count": Decimal(len(issues))},
+        notes=[note],
+    )
 
 
 def trades_without_eur_value_section(

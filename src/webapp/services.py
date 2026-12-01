@@ -462,7 +462,13 @@ _ACCOUNT_COLUMNS = ("ClientAccountID", "AccountId", "AccountAlias")
 #     balances keeps every FX result out of the base; a conversion traded in
 #     December and settled in January is taxed in January's year; the form
 #     carries the currency kind in §10 and in its total (ř. 40).
-_FINGERPRINT_VERSION = "v13"
+# v14: reading the statements (audit 2026-11, group C). Payments in lieu and
+#     returns of capital are flagged on their §8 rows; a payment in lieu
+#     charged to a short seller leaves §8; rows rejected by validation, cash
+#     rows of a type nothing handles and a ticker merged across two
+#     identities reach a review section; FUT/FOP/WAR are no longer stocks; an
+#     empty TradeMoney/Proceeds cell is not a zero gross.
+_FINGERPRINT_VERSION = "v14"
 
 # Czech gloss for the shared AssetClassifier dialog labels (German origin).
 # Keyed on the exact label from AssetClassifier.classification_options() —
@@ -4491,6 +4497,10 @@ class RunService:
         total_excess = Decimal(0)
         for it in result.get("items", []):
             if it.get("item_type") not in ("DIVIDEND", "FUND_DISTRIBUTION"):
+                continue
+            # A payment in lieu charged to a short seller is not §8 income
+            # (audit X25); the page must add up to the §8 section.
+            if it.get("income_kind") == "payment_in_lieu_debit":
                 continue
             sym = it.get("asset_symbol") or "?"
             a = by_asset.setdefault(sym, {

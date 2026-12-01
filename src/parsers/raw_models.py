@@ -1,5 +1,5 @@
 # src/parsers/raw_models.py
-from typing import Optional, Any, Union, get_args, get_origin
+from typing import Any, ClassVar, FrozenSet, Optional, Union, get_args, get_origin
 from decimal import Decimal
 from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, field_validator
 
@@ -15,16 +15,28 @@ class RawBaseRecord(BaseModel):
     # amounts. Per-field validators in subclasses still run as well; both
     # orders converge to the same value because safe_decimal passes Decimals
     # through unchanged.
+    # Decimal fields where an empty cell means "not reported", not zero: the
+    # caller falls back to another source for them (audit X19).
+    _blank_decimal_is_none: ClassVar[FrozenSet[str]] = frozenset()
+
     @field_validator('*', mode='before')
     @classmethod
     def parse_all_decimals(cls, v: Any, info: ValidationInfo) -> Any:
         ann = cls.model_fields[info.field_name].annotation
         if ann is Decimal or (get_origin(ann) is Union and Decimal in get_args(ann)):
+            if (info.field_name in cls._blank_decimal_is_none
+                    and (v is None or str(v).strip() == "")):
+                return None
             return safe_decimal(v, default=Decimal("0.0"))  # Default to 0 if unparsable
         return v
 
 
 class RawTradeRecord(RawBaseRecord):
+    # An empty TradeMoney or Proceeds cell is "not reported": the gross amount
+    # then comes from the other column or from quantity × price × multiplier,
+    # instead of silently being 0 (audit X19).
+    _blank_decimal_is_none: ClassVar[FrozenSet[str]] = frozenset({"trade_money", "proceeds"})
+
     # Fields are named to match typical IBKR Flex Query CSV headers for trades
     # Using Field(alias=...) if CSV headers have spaces or special characters
     client_account_id: Optional[str] = Field(None, alias="ClientAccountID")
@@ -114,7 +126,9 @@ class RawCashTransactionRecord(RawBaseRecord):
     issuer: Optional[str] = Field(None, alias="Issuer")
     report_date: Optional[str] = Field(None, alias="ReportDate") # MODIFIED TO OPTIONAL
     date_time: Optional[str] = Field(None, alias="DateTime")     # MODIFIED TO OPTIONAL
-    settle_date: str = Field(alias="SettleDate") # Kept as str, as it's present in the sample CSV
+    # Optional: a row without one (or a query without the column) used to be
+    # rejected whole; the event date falls back to DateTime / ReportDate (V27).
+    settle_date: Optional[str] = Field(None, alias="SettleDate")
     type: str = Field(alias="Type") # E.g. "Dividends", "Withholding Tax", "Broker Interest Received"
     amount: Decimal = Field(alias="Amount") # Cash amount
     proceeds: Optional[Decimal] = Field(None, alias="Proceeds") # Usually for sales, may not be relevant here

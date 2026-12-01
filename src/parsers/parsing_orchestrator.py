@@ -52,6 +52,10 @@ class ParsingOrchestrator:
         self.candidate_stock_trades_for_linking: List[TradeEvent] = []
 
         self.decimal_sort_key_precision = global_config.PRECISION_QUANTITY
+        # Rows of the statements that did not make it into the run: rejected
+        # by validation (V27), or cash rows of a type nothing processes (V26).
+        # The pipeline carries them to a review note on the result.
+        self.input_issues: List[str] = []
 
 
     def load_all_raw_data(self,
@@ -62,20 +66,52 @@ class ParsingOrchestrator:
                            corporate_actions_file: Optional[str] = None):
         # ... (implementation is the same)
         if trades_file:
-            self.raw_trades = parse_trades_csv(trades_file)
+            self.raw_trades = parse_trades_csv(trades_file, issues=self.input_issues)
             logger.info(f"Loaded {len(self.raw_trades)} raw trade records.")
         if cash_transactions_file:
-            self.raw_cash_transactions = parse_cash_transactions_csv(cash_transactions_file)
+            self.raw_cash_transactions = parse_cash_transactions_csv(cash_transactions_file, issues=self.input_issues)
             logger.info(f"Loaded {len(self.raw_cash_transactions)} raw cash transaction records.")
         if positions_start_file:
-            self.raw_positions_start = parse_positions_csv(positions_start_file)
+            self.raw_positions_start = parse_positions_csv(positions_start_file, issues=self.input_issues)
             logger.info(f"Loaded {len(self.raw_positions_start)} raw start-of-year position records.")
         if positions_end_file:
-            self.raw_positions_end = parse_positions_csv(positions_end_file)
+            self.raw_positions_end = parse_positions_csv(positions_end_file, issues=self.input_issues)
             logger.info(f"Loaded {len(self.raw_positions_end)} raw end-of-year position records.")
         if corporate_actions_file:
-            self.raw_corporate_actions = parse_corporate_actions_csv(corporate_actions_file)
+            self.raw_corporate_actions = parse_corporate_actions_csv(corporate_actions_file, issues=self.input_issues)
             logger.info(f"Loaded {len(self.raw_corporate_actions)} raw corporate action records.")
+
+    def _unexplained_identity_conflicts(self) -> List[str]:
+        """Symbols merged across two identities that no corporate action
+        explains (audit V22).
+
+        A new conid/ISIN under the same ticker is usually one security after
+        an ISIN change or a split with a new ISIN; the corporate actions then
+        name the old and the new identifier under one ActionID. A conflict
+        no action explains may be two securities sharing a ticker -- one
+        FIFO ledger for both -- and is reported for review.
+        """
+        by_action: Dict[str, Set[str]] = {}
+        for rca in self.raw_corporate_actions:
+            if not rca.action_id_ibkr:
+                continue
+            ids = by_action.setdefault(rca.action_id_ibkr, set())
+            ids.update(x.strip().upper() for x in (rca.conid, rca.isin) if x and x.strip())
+
+        def explained(conflict) -> bool:
+            old = {x.upper() for x in (conflict.existing_conid, conflict.existing_isin) if x}
+            new = {x.upper() for x in (conflict.row_conid, conflict.row_isin) if x}
+            return any(ids & old and ids & new for ids in by_action.values())
+
+        return [
+            f"Symbol {c.symbol} carries two identities (conid {c.existing_conid or '?'} / "
+            f"ISIN {c.existing_isin or '?'} and conid {c.row_conid or '?'} / ISIN "
+            f"{c.row_isin or '?'}) and no corporate action links them; both are "
+            f"treated as ONE security with one FIFO ledger. If they are two "
+            f"different securities, the results for {c.symbol} are wrong."
+            for c in getattr(self.asset_resolver, "identity_conflicts", [])
+            if not explained(c)
+        ]
 
     @staticmethod
     def _is_lot_row(raw_pos) -> bool:
@@ -573,6 +609,8 @@ class ParsingOrchestrator:
             event_factory = DomainEventFactory(asset_resolver=self.asset_resolver)
             # MODIFIED: Call the new method that prepares for linking
             self.create_domain_events_and_prepare_for_linking(event_factory)
+            self.input_issues.extend(event_factory.unprocessed_cash_rows)
+            self.input_issues.extend(self._unexplained_identity_conflicts())
             
             # NEW STEP: Perform the linking using the collected candidate events
             logger.info("Performing option trade linking post-event creation...")
