@@ -16,10 +16,12 @@
       <p class="muted">osvobozeno navíc: {{ sim.exempt_gain_czk | czk }} Kč</p>
     </div>
     <div class="card stat highlight">
-      <h3>Odhad daně (15 %)</h3>
+      <h3>Odhad daně navíc</h3>
       <p class="big">{{ sim.estimated_tax_czk | czk }} Kč</p>
       {% if sim.annual_limit.under_limit %}
       <p class="muted">pod ročním limitem 100 000 Kč — vše osvobozeno</p>
+      {% else %}
+      <p class="muted">o kolik vzroste daň roku — po započtení letošních zisků a ztrát stejného druhu, sazba 15/23 %</p>
       {% endif %}
     </div>
   </section>
@@ -52,6 +54,20 @@
     <div class="job warn-box">💡 <strong>Co kdybyste počkal(a)?</strong> Pokud prodáte až
       <strong>{{ sim.wait_until }}</strong> nebo později, projdou časovým testem i zbývající loty
       a daň z nich bude 0 Kč.</div>
+    {% endif %}
+    {% if sim.limit_crossed %}
+    <div class="job warn-box">⚠ Tímto prodejem překročíte roční limit 100 000 Kč — zdanitelné se stanou
+      i letošní prodeje, které byly dosud pod limitem osvobozené. Odhad daně je proto NIŽŠÍ než skutečnost;
+      přepočítejte rok po prodeji.</div>
+    {% endif %}
+    {% if sim.closed_year_run %}
+    <div class="job warn-box">⚠ Simulace vychází z výpočtu uzavřeného roku — jeho příjmy ani zisky se do
+      letošního odhadu nezapočítávají. Pro přesný odhad přepočítejte letošní rok.</div>
+    {% endif %}
+    {% if sim.pairing_note %}
+    <div class="job warn-box">⚠ {{ sim.pairing_note }}</div>
+    {% elif sim.pairing_method and sim.pairing_method != "fifo" %}
+    <p class="note">Loty se berou podle metody výpočtu: {{ "nejnovější nejdřív (LIFO)" if sim.pairing_method == "lifo" else "vážený průměr nákladů" }}.</p>
     {% endif %}
     {% if sim.estimated_involved %}
     <div class="job warn-box">⚠ Některé loty mají odhadnuté datum pořízení (SOY) — jejich časový

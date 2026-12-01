@@ -499,6 +499,30 @@ CLASSIFY_LABELS_CZ = {
 YEAR_SETTLE_DAYS = 7
 
 
+def _set_aside_if_unreadable(path: Path, key: str) -> Optional[Path]:
+    """Move an unreadable or malformed store out of the way before a write.
+
+    Reading such a store yields an empty one -- right for showing a page --
+    but a write on top of that empty store replaced the file with this one
+    change, and every other entry was gone for good (audit W11). The file is
+    kept next to the store, timestamped, and the write starts afresh.
+    Returns the backup's path, or None when the store was fine or absent.
+    """
+    if not path.is_file():
+        return None
+    try:
+        data = load_json(path)
+        if isinstance(data, dict) and isinstance(data.get(key), dict):
+            return None
+    except Exception:  # noqa: BLE001 — unreadable is exactly the case handled
+        pass
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    backup = path.with_name(f"{path.stem}.unreadable-{stamp}{path.suffix}")
+    shutil.move(str(path), str(backup))
+    logger.warning(f"{path} could not be read; kept as {backup.name} and started afresh.")
+    return backup
+
+
 def _missing_amount_count(exported: Dict[str, Any]) -> int:
     """How many amounts an exported result lacks for want of a rate.
 
@@ -994,6 +1018,7 @@ class RunService:
     def _write_filed_years(self, mutator) -> None:
         """Read-modify-write under its own lock (pattern: _write_sell_targets)."""
         with engine_file_lock(lock_file=self.data_dir / FILED_YEARS_LOCK):
+            _set_aside_if_unreadable(self.filed_years_path, "years")
             store = self.load_filed_years()
             mutator(store)
             store["version"] = FILED_YEARS_VERSION
@@ -2774,6 +2799,8 @@ class RunService:
         result = self.load_result(run_id, (meta.get("modes") or ["daily"])[0]) or {}
         return self.runner.run_sync(
             self._compute_simulation, pos, quantity, price, result, skip_quantity,
+            pf.get("tax_year") or meta.get("tax_year"),
+            meta.get("pairing_method") or "fifo",
             timeout=120,
         )
 
@@ -2808,9 +2835,17 @@ class RunService:
         price: Optional[Decimal],
         result: Dict[str, Any],
         skip_quantity: Decimal = Decimal(0),
+        run_year: Optional[int] = None,
+        pairing_method: str = "fifo",
     ) -> Dict[str, Any]:
         from datetime import date as _date, timedelta as _timedelta
         today = _date.today()
+        # A sale simulated today belongs to this year. A run of a closed year
+        # says nothing about this year's realised position, so none of its
+        # figures may enter the estimate (audit W17).
+        closed_year_run = run_year is not None and int(run_year) < today.year
+        if closed_year_run:
+            result = {}
         converter = self._converter_factory()
         currency = pos.get("eoy_currency") or "USD"
 
@@ -2836,6 +2871,25 @@ class RunService:
 
         lot_pairs, skipped = self._lots_after_skip(
             pos.get("lots", []), Decimal(str(skip_quantity or 0)))
+        # The run's pairing method decides which lots a sale consumes
+        # (audit W16): LIFO the newest first; the weighted average prices
+        # every unit at the average cost while the lots keep their dates for
+        # the time test (FIFO identity, as in the engine). Optimal pairing
+        # depends on the whole year's sales and is approximated by FIFO.
+        method = (pairing_method or "fifo").lower()
+        pairing_note = None
+        if method == "lifo":
+            lot_pairs = list(reversed(lot_pairs))
+        average_unit_cost = None
+        if method == "weighted_average":
+            held = [(Decimal(str(l.get("quantity") or 0)), Decimal(str(l["unit_cost_eur"])))
+                    for l in pos.get("lots", [])]
+            total_qty = sum((q for q, _ in held), Decimal(0))
+            if total_qty > 0:
+                average_unit_cost = sum((q * c for q, c in held), Decimal(0)) / total_qty
+        if method == "optimal":
+            pairing_note = ("Výpočet páruje metodou optimal, která závisí na všech "
+                            "prodejích roku — simulace ji přibližuje párováním FIFO.")
         available = max(
             Decimal(0), Decimal(str(pos.get("quantity_long") or 0)) - skipped)
         qty = min(Decimal(str(quantity)), available)
@@ -2858,9 +2912,9 @@ class RunService:
             # ``size`` on the proceeds only: a lot's unit cost is already per
             # contract, the quoted price is per underlying share.
             proceeds_czk = self._to_czk(converter, take * price * size, currency, today)
-            cost_czk = self._to_czk(
-                converter, take * Decimal(str(lot["unit_cost_eur"])), "EUR", today
-            )
+            unit_cost_eur = (average_unit_cost if average_unit_cost is not None
+                             else Decimal(str(lot["unit_cost_eur"])))
+            cost_czk = self._to_czk(converter, take * unit_cost_eur, "EUR", today)
             gain = (proceeds_czk - cost_czk) if (proceeds_czk is not None and cost_czk is not None) else None
 
             deadline = lot.get("time_test_deadline")
@@ -2881,7 +2935,7 @@ class RunService:
             consumed.append({
                 "acquisition_date": lot["acquisition_date"],
                 "quantity": take,
-                "unit_cost_eur": lot["unit_cost_eur"],
+                "unit_cost_eur": unit_cost_eur,
                 "cost_czk": cost_czk,
                 "proceeds_czk": proceeds_czk,
                 "gain_czk": gain,
@@ -2902,10 +2956,41 @@ class RunService:
         threshold = Decimal(str(limit_items.get("annual_limit_threshold_czk") or 100000))
         combined = existing + (proceeds_total_czk or Decimal(0))
         under_limit = time_test_applies and combined <= threshold
+        # Crossing the limit with this sale makes this year's sales exempt so
+        # far by the limit taxable too; their gains are not in the run's
+        # taxable figures, so the estimate below leaves them out -- and says so.
+        limit_crossed = (time_test_applies and existing > 0
+                         and existing <= threshold < combined)
 
-        tax = Decimal(0)
-        if not under_limit and taxable_gain > 0:
-            tax = (taxable_gain * Decimal("0.15")).quantize(Decimal("0.01"))
+        # The tax this sale ADDS to the year (audit W14): the year's base with
+        # the sale minus without it. The sale nets inside its own §10 kind with
+        # what the year has realised (a loss this year absorbs a gain), the
+        # kind floors at zero, and the rate follows the whole base (15 % up to
+        # the threshold, 23 % above). IBKR income only, like the run.
+        kind = "opt" if pos.get("category") in ("OPTION", "CFD") else "sec"
+        lines10 = (result.get("sections", {}).get("cz_10_summary", {})
+                   .get("line_items", {}))
+        liability = (result.get("sections", {}).get("cz_tax_liability", {})
+                     .get("line_items", {}))
+        net_before = (Decimal(str(lines10.get(f"{kind}_taxable_gains_czk") or 0))
+                      - Decimal(str(lines10.get(f"{kind}_taxable_losses_czk") or 0)))
+        net_after = net_before + (Decimal(0) if under_limit else taxable_gain)
+        base_before = Decimal(str(liability.get("combined_taxable_base_czk") or 0))
+        base_after = max(Decimal(0), base_before - max(Decimal(0), net_before)
+                         + max(Decimal(0), net_after))
+        tax_config = CzTaxConfig()
+        threshold_23 = tax_config.elevated_rate_threshold_for_year(today.year)
+
+        def _tax_on(base: Decimal) -> Decimal:
+            # Unrounded: the form rounds the whole base down to hundreds, but
+            # the difference of two rounded bases would jump by 15 CZK steps
+            # for one sale -- an estimate reads better without that noise.
+            low = min(base, threshold_23)
+            return (low * tax_config.base_tax_rate
+                    + max(Decimal(0), base - threshold_23) * tax_config.elevated_tax_rate)
+
+        tax = max(Decimal(0), _tax_on(base_after) - _tax_on(base_before)).quantize(
+            Decimal("0.01"))
 
         return {
             "symbol": pos.get("symbol"),
@@ -2936,6 +3021,11 @@ class RunService:
                     "annual_limit", today.year),
             },
             "estimated_tax_czk": tax,
+            "limit_crossed": limit_crossed,
+            "year_net_before_czk": net_before,
+            "closed_year_run": closed_year_run,
+            "pairing_method": method,
+            "pairing_note": pairing_note,
             "wait_until": (
                 (latest_deadline + _timedelta(days=1)).isoformat()
                 if latest_deadline else None
@@ -2972,10 +3062,14 @@ class RunService:
         try:
             today = datetime.now(timezone.utc).date().isoformat()
             with self._snapshot_db() as conn:
+                # Per year too: each year's card has its own series, and the
+                # first year opened that day used to take the day's slot from
+                # the other (audit W18).
                 row = conn.execute(
                     "SELECT COUNT(*) FROM snapshots WHERE substr(taken_at, 1, 10) = ?"
-                    " AND formula_version = ?",
-                    (today, live.get("formula_version") or VALUATION_FORMULA_VERSION),
+                    " AND formula_version = ? AND tax_year IS ?",
+                    (today, live.get("formula_version") or VALUATION_FORMULA_VERSION,
+                     tax_year),
                 ).fetchone()
                 if row[0] == 0:
                     self._insert_snapshot(conn, tax_year, live)
@@ -4192,6 +4286,7 @@ class RunService:
         saving a zone block behind a multi-minute run — and block the run.
         """
         with engine_file_lock(lock_file=self.data_dir / SELL_TARGETS_LOCK):
+            _set_aside_if_unreadable(self.sell_targets_path, "targets")
             store = self.load_sell_targets()
             mutator(store)
             store["version"] = SELL_TARGETS_VERSION
