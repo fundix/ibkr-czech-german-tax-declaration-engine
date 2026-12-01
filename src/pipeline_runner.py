@@ -43,7 +43,8 @@ class ProcessingOutput:
                  option_events_closed_at_zero: Optional[List[Dict[str, Any]]] = None,
                  pairing_method: Optional[PairingMethod] = None,
                  pairing_plan: Optional[Dict[str, List[Tuple[str, Decimal]]]] = None,
-                 soy_unverified_symbols: Optional[List[str]] = None):
+                 soy_unverified_symbols: Optional[List[str]] = None,
+                 trades_without_eur_value: Optional[List[Dict[str, Any]]] = None):
         self.realized_gains_losses = realized_gains_losses
         self.vorabpauschale_items = vorabpauschale_items
         self.processed_income_events = processed_income_events
@@ -73,6 +74,11 @@ class ProcessingOutput:
         # earlier year filed with a non-FIFO method: which lots they are is
         # not established, so their dates are marked estimated.
         self.soy_unverified_symbols = list(soy_unverified_symbols or [])
+        # One entry per trade the FIFO left out because enrichment gave it no
+        # EUR value (a missing ECB rate): every realised result built on that
+        # ledger is incomplete. A blocking review note in the CZ aggregation
+        # (audit X01).
+        self.trades_without_eur_value = list(trades_without_eur_value or [])
         # Final FIFO ledgers (open lots after all tax-year events) keyed by
         # asset internal id — end-of-year open positions for portfolio views.
         self.fifo_ledgers_by_asset_id = fifo_ledgers_by_asset_id or {}
@@ -233,6 +239,15 @@ def run_core_processing_pipeline(
         if getattr(ledger, "soy_lots_unverified", False)
     })
 
+    trades_without_eur_value = [
+        {**detail, "symbol": _symbol_of(orchestrator.asset_resolver,
+                                        detail.get("asset_internal_id"))}
+        for ledger in fifo_ledgers.values()
+        for detail in getattr(ledger, "dropped_unenriched_details", [])
+    ]
+    trades_without_eur_value.sort(key=lambda d: (str(d.get("event_date") or ""),
+                                                 str(d.get("transaction_id") or "")))
+
     return ProcessingOutput(
         realized_gains_losses=realized_gains_losses,
         vorabpauschale_items=vorabpauschale_items,
@@ -247,6 +262,7 @@ def run_core_processing_pipeline(
         pairing_method=pairing_method,
         pairing_plan=pairing_plan,
         soy_unverified_symbols=soy_unverified_symbols,
+        trades_without_eur_value=trades_without_eur_value,
     )
 
 

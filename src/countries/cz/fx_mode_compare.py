@@ -29,6 +29,24 @@ _LIABILITY_SECTION = "cz_tax_liability"
 _FINAL_LINE = "final_czech_tax_after_credit_czk"
 
 
+# Blocking sections that mean amounts are MISSING from a result's tax --
+# not wrong in a way both sides share, but absent from one side. Comparing
+# such a tax with another says nothing about which choice is cheaper
+# (audit V06): either side can come out lower for that reason alone.
+INCOMPLETE_SECTION_KEYS = ("fx_conversion_failed", "trades_without_eur_value")
+
+INCOMPLETE_VERDICT_CS = (
+    "Verdikt se nevydává: v některé variantě chybí kurz a část částek v dani "
+    "není (viz kontrolu výsledku). Přepočítejte, až budou kurzy dostupné."
+)
+
+
+def is_incomplete(result: Optional[TaxResult]) -> bool:
+    """True when amounts are missing from *result*'s tax for want of a rate."""
+    sections = getattr(result, "sections", None) or {}
+    return any(key in sections for key in INCOMPLETE_SECTION_KEYS)
+
+
 def _liability_line(result: TaxResult, line: str) -> Optional[Decimal]:
     section = result.sections.get(_LIABILITY_SECTION)
     if section is None:
@@ -53,8 +71,15 @@ class CzFxModeComparison:
         return _liability_line(self.uniform, _FINAL_LINE)
 
     @property
+    def incomplete(self) -> bool:
+        return is_incomplete(self.daily) or is_incomplete(self.uniform)
+
+    @property
     def cheaper_mode(self) -> Optional[str]:
-        """"daily" / "uniform" / "equal"; None if either run lacks a figure."""
+        """"daily" / "uniform" / "equal"; None if either run lacks a figure
+        or has amounts missing from its tax."""
+        if self.incomplete:
+            return None
         d, u = self.daily_final_tax, self.uniform_final_tax
         if d is None or u is None:
             return None
@@ -81,7 +106,9 @@ class CzFxModeComparison:
             lines.append(f"{label:<28}{d_s:>14}{u_s:>16}")
 
         d, u = self.daily_final_tax, self.uniform_final_tax
-        if d is not None and u is not None:
+        if self.incomplete:
+            lines.append(INCOMPLETE_VERDICT_CS)
+        elif d is not None and u is not None:
             delta = (d - u).copy_abs()
             verdict = {
                 "daily": f"Výhodnější je DENNÍ kurz (úspora {delta:,.2f} CZK).",

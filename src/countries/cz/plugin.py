@@ -370,6 +370,11 @@ class CzechTaxAggregator:
             line_items=liability_items,
             notes=liability.limitation_notes,
         )
+        unconverted = fx_conversion_failed_section(items) if has_fx else None
+        if unconverted is not None:
+            sections[unconverted.section_key] = unconverted
+            # Next to the figure it makes wrong, not only on the review page.
+            liability.limitation_notes.append(unconverted.notes[0])
 
         # --- Phase 8: Form mapping (DAP-oriented output) ---
         form_mapping = build_form_mapping(
@@ -484,6 +489,44 @@ class CzechTaxAggregator:
                 "before citing it on the form."
             )
         return " ".join(parts)
+
+
+def fx_conversion_failed_section(items) -> Optional[TaxResultSection]:
+    """A blocking review section for items with no CZK amount, or None.
+
+    An item whose foreign→CZK conversion failed is pending review and kept
+    "in the base" -- but with no CZK figure, so every total counts it as
+    zero (audit X24). The tax then looks computed while income is missing
+    from it: it is understated, and nothing said not to file it.
+
+    Currency conversions are left out: the §10 currency note already says,
+    cause by cause, which of their results could not be stated and why.
+    """
+    failed = [it for it in items
+              if getattr(it, "fx_conversion_failed", False)
+              and it.item_type is not CzTaxItemType.CURRENCY_CONVERSION]
+    if not failed:
+        return None
+    listed = "; ".join(
+        f"{it.asset_symbol or it.asset_description or '?'}"
+        f" {it.item_type.name.lower()} on {it.event_date or '?'}"
+        + (f" ({it.original_amount} {it.original_currency})"
+           if it.original_amount is not None and it.original_currency else "")
+        for it in failed
+    )
+    note = (
+        f"REVIEW REQUIRED — DO NOT FILE: {len(failed)} item(s) could not be "
+        f"converted to CZK (no ČNB rate) — {listed}. They are pending review, "
+        "but with no CZK amount every total counts them as ZERO, so the tax base "
+        "and the tax are understated. Re-run once the rates are available, or "
+        "convert these items by hand."
+    )
+    return TaxResultSection(
+        section_key="fx_conversion_failed",
+        label="Položky bez přepočtu na Kč",
+        line_items={"item_count": Decimal(len(failed))},
+        notes=[note],
+    )
 
 
 # ---------------------------------------------------------------------------

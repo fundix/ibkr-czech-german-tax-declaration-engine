@@ -448,7 +448,14 @@ _ACCOUNT_COLUMNS = ("ClientAccountID", "AccountId", "AccountAlias")
 #     order of trades within a day and leaves its own lots in portfolio.json.
 #     A FIFO run's figures do not move, but its meta gained the earlier
 #     years' pairing, which the stale-run check reads.
-_FINGERPRINT_VERSION = "v11"
+# v12: amounts missing for want of a rate block filing (audit 2026-11,
+#     group A). An item with no CZK amount and a trade the FIFO left out for
+#     want of a EUR value each add a "DO NOT FILE" section, the run's meta
+#     counts them, and such a run is never reused. The 23 % threshold of
+#     2026 is 1 762 812 CZK (2027: 1 859 868) instead of the 2025 value, and
+#     a year missing from that table says so. Same statements, a different
+#     result wherever a rate is missing or the base passes the threshold.
+_FINGERPRINT_VERSION = "v12"
 
 # Czech gloss for the shared AssetClassifier dialog labels (German origin).
 # Keyed on the exact label from AssetClassifier.classification_options() —
@@ -477,6 +484,22 @@ CLASSIFY_LABELS_CZ = {
 # everything a Year-to-Date query returned while the year ran, and also a
 # download made on 1 January, hours before IBKR closed its books.
 YEAR_SETTLE_DAYS = 7
+
+
+def _missing_amount_count(exported: Dict[str, Any]) -> int:
+    """How many amounts an exported result lacks for want of a rate.
+
+    The counts of its two blocking sections: items with no CZK amount, and
+    trades the FIFO left out with no EUR value (audit X24/X01).
+    """
+    sections = exported.get("sections") or {}
+    total = 0
+    for key, line in (("fx_conversion_failed", "item_count"),
+                      ("trades_without_eur_value", "trade_count")):
+        value = ((sections.get(key) or {}).get("line_items") or {}).get(line)
+        if value is not None:
+            total += int(Decimal(str(value)))
+    return total
 
 
 def _year_settled_at(year: int) -> datetime:
@@ -872,12 +895,14 @@ class RunService:
             if meta.get("input_fingerprint") != fp:
                 continue
             if (meta.get("computed_before_year_settled")
-                    or meta.get("unverified_rate_dates")):
+                    or meta.get("unverified_rate_dates")
+                    or meta.get("missing_amounts")):
                 # Same inputs, but not a result to hand back: one was made
                 # while its year was still open and says "recompute me" —
                 # reused, it would say so for ever, even after statements
                 # downloaded again came back byte for byte the same. The
-                # other rests on rates nobody could check at the time.
+                # second rests on rates nobody could check at the time, the
+                # third lacks amounts for rates that were not there at all.
                 continue
             run_id = meta.get("run_id")
             modes = meta.get("modes") or []
@@ -1278,6 +1303,9 @@ class RunService:
                 "final_tax_czk": liability.get("final_czech_tax_after_credit_czk"),
                 "pending_review_count": exported.get("warnings", {}).get("pending_review_count", 0),
             }
+            missing = _missing_amount_count(exported)
+            if missing:
+                summary[mode]["missing_amount_count"] = missing
 
         if pairing == PairingMethod.OPTIMAL:
             # Which lots each sale consumed. Stored with the run, copied into
@@ -1347,6 +1375,27 @@ class RunService:
                 f"U {len(unverified)} dnů se nepodařilo ověřit kurz ČNB uložený "
                 f"starší verzí programu (ČNB nebyla dostupná) — může jít o kurz "
                 f"předchozího dne. Přepočítejte, až bude ČNB dostupná; do té "
+                f"doby se tento výsledek znovu nepoužije."
+            )
+        missing_amounts = max(
+            (s.get("missing_amount_count", 0) for s in summary.values()), default=0)
+        if missing_amounts:
+            # A rate that could not be had now may be there on the next run
+            # (ČNB or ECB unreachable, a sheet not yet published): this
+            # result is not one to hand back later in place of a computation
+            # -- find_cached_run passes over it (audit X28).
+            meta["missing_amounts"] = missing_amounts
+            # Name the mode: in a comparison the uniform side alone can lack
+            # its rates (the GFŘ publishes them weeks after the year ends)
+            # while the daily result is complete and fileable.
+            mode_names = {"daily": "denní kurz", "uniform": "jednotný kurz"}
+            affected = ", ".join(
+                f"{mode_names.get(m, m)}: {s['missing_amount_count']}"
+                for m, s in summary.items() if s.get("missing_amount_count"))
+            meta["notes"].append(
+                f"Chybí kurz ({affected}) — částky těchto položek či obchodů "
+                f"v dani nejsou a daň v tomto režimu je podhodnocená, výsledek "
+                f"v něm NEPODÁVAT. Přepočítejte, až budou kurzy dostupné; do té "
                 f"doby se tento výsledek znovu nepoužije."
             )
         dump_json(meta, run_dir / "meta.json")

@@ -19,6 +19,7 @@ from decimal import Decimal
 from typing import Dict, List, Optional, Tuple
 
 from src.countries.base import TaxResult
+from src.countries.cz.fx_mode_compare import INCOMPLETE_VERDICT_CS, is_incomplete
 from src.engine.pairing import PairingMethod
 
 _LIABILITY_SECTION = "cz_tax_liability"
@@ -54,8 +55,15 @@ class CzPairingComparison:
         return _final_tax(result) if result is not None else None
 
     @property
+    def incomplete(self) -> bool:
+        return any(is_incomplete(result) for result in self.grid.values())
+
+    @property
     def best_cell(self) -> Optional[CellKey]:
-        """(fx_mode, method_value) with the lowest final tax; None if no figure."""
+        """(fx_mode, method_value) with the lowest final tax; None if no figure,
+        or if amounts are missing from the tax of any cell (audit V06)."""
+        if self.incomplete:
+            return None
         best: Optional[CellKey] = None
         best_tax: Optional[Decimal] = None
         # Deterministic tie-break: prefer the declared fx/method display order.
@@ -94,7 +102,9 @@ class CzPairingComparison:
             lines.append(row)
 
         cell = self.best_cell
-        if cell is not None:
+        if self.incomplete:
+            lines.append(INCOMPLETE_VERDICT_CS)
+        elif cell is not None:
             fx, method_value = cell
             method = PairingMethod(method_value)
             best_tax = self.final_tax_for(fx, method)
