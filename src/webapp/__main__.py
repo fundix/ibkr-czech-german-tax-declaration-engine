@@ -22,7 +22,7 @@ def main() -> None:
     args = parser.parse_args()
 
     setup_decimal_context()  # main thread; the job worker sets its own
-    app = create_app()
+    app = create_app(bind_host=args.host)
 
     if not args.no_browser:
         threading.Timer(1.0, webbrowser.open, args=(f"http://{args.host}:{args.port}/",)).start()

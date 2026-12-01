@@ -196,7 +196,7 @@ class TestServiceFetchFlow:
         assert service.should_auto_fetch(2026) is False  # not configured
         service.save_flex_settings("tok", {"trades": "1"})
         assert service.should_auto_fetch(2026) is True   # configured, no data
-        service.save_upload(2026, "trades", b"h\n1\n")   # fresh file
+        _plant(service, 2026, "trades", b"h\n1\n")   # fresh file
         assert service.should_auto_fetch(2026) is False
 
     def test_fetch_and_run_saves_canonical_files_then_recomputes(self, service, monkeypatch):
@@ -285,7 +285,7 @@ class TestServiceFetchFlow:
         )
         # 2025 already runs, but has no corporate actions and no cash ledger.
         for slot in ("trades", "cash", "positions_end"):
-            service.save_upload(2025, slot, b"existing\n")
+            _plant(service, 2025, slot, b"existing\n")
         captured = {}
         monkeypatch.setattr(
             service, "_execute_run",
@@ -440,3 +440,13 @@ class TestServiceFetchFlow:
             fetch=lambda t, q, from_date=None, to_date=None, report=None: b"data",
             pause=lambda s: None)
         assert meta["fetched_slots"] == ["trades"]
+
+
+def _plant(service, year, slot, content):
+    """Put a file straight into a slot -- save_upload checks that it is a
+    real statement (audit W23), which these placeholders are not."""
+    from src.webapp import settings as webapp_settings
+    year_dir = service.data_dir / str(year)
+    year_dir.mkdir(parents=True, exist_ok=True)
+    (year_dir / webapp_settings.SLOT_FILES[slot]).write_bytes(content)
+

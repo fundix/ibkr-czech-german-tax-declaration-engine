@@ -6,6 +6,9 @@
 {% if saved %}
 <p class="badge ok">Uloženo {{ saved }} souborů.</p>
 {% endif %}
+{% if rejected %}
+<p class="badge warn">Neuloženo — původní soubor zůstal: {{ rejected }}</p>
+{% endif %}
 
 <section class="card">
   <h2>Nahrát výpisy IBKR (Flex Query CSV)</h2>

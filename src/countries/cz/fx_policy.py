@@ -175,9 +175,11 @@ class CzCurrencyConverter:
         fx_date_str = actual_rate_date.strftime("%Y-%m-%d")
         conversion_note: Optional[str] = None
         if actual_rate_date != event_date:
+            # Not only weekends and holidays: a rate asked for today before
+            # ČNB publishes it (about 14:30) falls back the same way (E07).
             conversion_note = (
-                f"Weekend/holiday fallback: ČNB rate of {fx_date_str} used "
-                f"for event date {event_date_str}."
+                f"Fallback: no ČNB rate (yet) for {event_date_str}; the rate "
+                f"of {fx_date_str} was used."
             )
         if self._policy.mode == CzFxMode.UNIFORM:
             conversion_note = (
