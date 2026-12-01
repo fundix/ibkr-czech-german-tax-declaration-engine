@@ -590,9 +590,63 @@ def _build_income_items(
         )
         if fx is not None and czk is None:
             item.fx_conversion_failed = True
+        _mark_income_kind(item, ev)
         items.append(item)
 
+    _mark_payments_in_lieu_charged(items)
     return items, wht_events
+
+
+def _mark_income_kind(item: CzTaxItem, ev: CashFlowEvent) -> None:
+    """Flag a substitute dividend (V25) or a return of capital (V24).
+
+    The amounts stay as they are -- §8 dividend, conservatively -- because
+    how either is taxed is a question for the tax advisor; the flag and the
+    note make sure it is asked rather than settled by default.
+    """
+    if item.item_type not in (CzTaxItemType.DIVIDEND, CzTaxItemType.FUND_DISTRIBUTION):
+        return
+    desc = (getattr(ev, "ibkr_activity_description", None) or "").upper()
+    if "IN LIEU" in desc:
+        item.income_kind = "payment_in_lieu"
+        item.tax_review_note = (
+            "Náhradní platba za dividendu (Payment In Lieu) — vedena jako §8 "
+            "dividenda se státem zdroje emitenta a se zápočtem daně; zda jde o "
+            "příjem podle §8 a zda lze započíst, je otázka pro poradce."
+        )
+    elif "RETURN OF CAPITAL" in desc:
+        item.income_kind = "return_of_capital"
+        item.tax_review_note = (
+            "IBKR ji označuje jako návratnost kapitálu (Return of Capital) — "
+            "vedena konzervativně jako §8 dividenda, nabývací cena se nesnižuje; "
+            "zda místo toho snížit nabývací cenu, je otázka pro poradce."
+        )
+
+
+def _mark_payments_in_lieu_charged(items: List[CzTaxItem]) -> None:
+    """A NEGATIVE substitute dividend with no positive row it reverses is a
+    payment charged to a short seller (audit X25): a cost, not negative §8
+    income. A negative row that mirrors a positive one of the same security
+    is a reversal and stays where it is, netting the original."""
+    lieu = [it for it in items if it.income_kind == "payment_in_lieu"]
+    positives = [it for it in lieu if (it.original_amount or 0) > 0]
+    for it in lieu:
+        if it.original_amount is None or it.original_amount >= 0:
+            continue
+        twin = next((p for p in positives
+                     if p.asset_id == it.asset_id
+                     and p.original_amount == -it.original_amount
+                     and p.original_currency == it.original_currency), None)
+        if twin is not None:
+            positives.remove(twin)
+            continue
+        it.income_kind = "payment_in_lieu_debit"
+        it.tax_review_note = (
+            "Záporná náhradní platba za dividendu bez kladného protějšku v tomto "
+            "roce — buď ÚČTOVANÁ krátkému prodejci (výdaj, ne záporný příjem §8), "
+            "nebo storno platby z loňského roku. Z dividend vyřazena; posuďte "
+            "ručně."
+        )
 
 
 def _build_stock_dividend_item(

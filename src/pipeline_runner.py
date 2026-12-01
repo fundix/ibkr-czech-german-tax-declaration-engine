@@ -44,7 +44,8 @@ class ProcessingOutput:
                  pairing_method: Optional[PairingMethod] = None,
                  pairing_plan: Optional[Dict[str, List[Tuple[str, Decimal]]]] = None,
                  soy_unverified_symbols: Optional[List[str]] = None,
-                 trades_without_eur_value: Optional[List[Dict[str, Any]]] = None):
+                 trades_without_eur_value: Optional[List[Dict[str, Any]]] = None,
+                 input_issues: Optional[List[str]] = None):
         self.realized_gains_losses = realized_gains_losses
         self.vorabpauschale_items = vorabpauschale_items
         self.processed_income_events = processed_income_events
@@ -79,6 +80,10 @@ class ProcessingOutput:
         # ledger is incomplete. A blocking review note in the CZ aggregation
         # (audit X01).
         self.trades_without_eur_value = list(trades_without_eur_value or [])
+        # Statement rows that did not make it into the run (rejected by
+        # validation, cash types nothing handles) and symbols merged across
+        # two identities -- a review note in the CZ aggregation (V22/V26/V27).
+        self.input_issues = list(input_issues or [])
         # Final FIFO ledgers (open lots after all tax-year events) keyed by
         # asset internal id — end-of-year open positions for portfolio views.
         self.fifo_ledgers_by_asset_id = fifo_ledgers_by_asset_id or {}
@@ -263,6 +268,7 @@ def run_core_processing_pipeline(
         pairing_plan=pairing_plan,
         soy_unverified_symbols=soy_unverified_symbols,
         trades_without_eur_value=trades_without_eur_value,
+        input_issues=list(getattr(orchestrator, "input_issues", [])),
     )
 
 

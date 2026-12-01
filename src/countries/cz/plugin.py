@@ -264,6 +264,8 @@ class CzechTaxAggregator:
         # --- Phase 6: Build TaxResult sections ---
         sections: Dict[str, TaxResultSection] = {}
 
+        dividend_notes = [] if has_fx else ["no FX converter — amounts in EUR"]
+        dividend_notes.extend(_income_kind_notes(items))
         sections["cz_8_dividends"] = TaxResultSection(
             section_key="cz_8_dividends",
             label=self.config.section_labels.get("cz_8_dividends", "§8 – Dividendy"),
@@ -272,7 +274,7 @@ class CzechTaxAggregator:
                 f"wht_paid_{c}": div_wht.quantize(TWO),
                 "item_count": Decimal(div_count),
             },
-            notes=([] if has_fx else ["no FX converter — amounts in EUR"]),
+            notes=dividend_notes,
         )
 
         interest_notes = [] if has_fx else ["no FX converter — amounts in EUR"]
@@ -532,6 +534,37 @@ class CzechTaxAggregator:
                 "before citing it on the form."
             )
         return " ".join(parts)
+
+
+def _income_kind_notes(items) -> List[str]:
+    """Review notes for the §8 rows whose treatment is the advisor's call
+    (audit V24/V25) or that were taken out of §8 (X25)."""
+    def count(kind):
+        return sum(1 for it in items if getattr(it, "income_kind", None) == kind)
+
+    notes = []
+    if count("payment_in_lieu"):
+        notes.append(
+            f"REVIEW REQUIRED: {count('payment_in_lieu')} substitute dividend(s) "
+            "(Payment In Lieu) are counted as §8 dividends with the issuer's "
+            "country and a foreign tax credit. Whether a payment in lieu is §8 "
+            "income and creditable is a question for the tax advisor."
+        )
+    if count("return_of_capital"):
+        notes.append(
+            f"REVIEW REQUIRED: {count('return_of_capital')} payment(s) IBKR marks "
+            "as Return of Capital are counted as §8 dividends (conservative); "
+            "the acquisition cost is not reduced. Whether to reduce it instead "
+            "is a question for the tax advisor."
+        )
+    if count("payment_in_lieu_debit"):
+        notes.append(
+            f"REVIEW REQUIRED: {count('payment_in_lieu_debit')} substitute "
+            "dividend(s) CHARGED to a short position are not negative §8 income "
+            "and are left out of the dividends; assess them as a cost of the "
+            "short sale by hand."
+        )
+    return notes
 
 
 def fx_conversion_failed_section(items) -> Optional[TaxResultSection]:

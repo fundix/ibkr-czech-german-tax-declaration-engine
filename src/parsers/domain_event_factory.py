@@ -39,6 +39,25 @@ class DomainEventFactory:
             r"WITHHOLDING\s*(?:@\s*\d{1,3}(?:\.\d+)?%)?\s*ON\s*(?:CREDIT\s*)?INT(?:EREST)?.*",
             re.IGNORECASE
         )
+        # Cash rows that became no event, one message each (audit V26). The
+        # orchestrator hands them on to a review note on the result.
+        self.unprocessed_cash_rows: List[str] = []
+
+    # Cash-row types that carry nothing taxable and are left out on purpose:
+    # money moved in or out of the account. Anything else that maps to no
+    # event (871(m) withholding, commission adjustments, ...) is reported.
+    _CASH_TYPES_WITHOUT_TAX_EFFECT = frozenset({
+        "DEPOSITS/WITHDRAWALS", "DEPOSITS & WITHDRAWALS", "DEPOSITS",
+        "WITHDRAWALS", "ELECTRONIC FUND TRANSFERS", "INTERNAL TRANSFERS",
+        "TRANSFERS",
+    })
+
+    def _unprocessed_cash_row(self, rct, reason: str) -> None:
+        message = (f"Cash transaction {rct.transaction_id or '(no TransactionID)'} "
+                   f"of type '{rct.type}' on {rct.settle_date or rct.date_time or rct.report_date or '?'} "
+                   f"({rct.amount} {rct.currency_primary}) was not processed: {reason}")
+        logger.warning(message)
+        self.unprocessed_cash_rows.append(message)
 
     @staticmethod
     def _get_prioritized_date(
@@ -462,7 +481,7 @@ class DomainEventFactory:
         for rct in raw_cash_transactions:
             tx_id_for_event = rct.transaction_id
             if not tx_id_for_event:
-                logger.error(f"Cash transaction (Type: {rct.type}, Desc: {rct.description}, Date: {rct.settle_date or rct.date_time or rct.report_date}) lacks a transaction ID. Skipping event.")
+                self._unprocessed_cash_row(rct, "it has no TransactionID")
                 continue
 
             is_instrument_specific_ct = bool(
@@ -494,7 +513,7 @@ class DomainEventFactory:
                 report_date_str=rct.report_date
             )
             if not event_date_str_or_none:
-                logger.error(f"Could not determine a valid event date for cash transaction: {rct.transaction_id}, Type: {rct.type}, Desc: {rct.description}. Skipping event creation.")
+                self._unprocessed_cash_row(rct, "it has no usable date")
                 continue
             event_date_str = event_date_str_or_none
 
@@ -617,8 +636,11 @@ class DomainEventFactory:
             if domain_event_instance:
                 logger.debug(f"Created {type(domain_event_instance).__name__} (Type: {domain_event_instance.event_type.name}) for asset {asset_for_event.get_classification_key()} from cash tx ID {rct.transaction_id}, Amt: {event_params_kw['gross_amount_foreign_currency']} {event_params_kw['local_currency']}")
                 domain_events.append(domain_event_instance)
+            elif (rct.type or "").strip().upper() in self._CASH_TYPES_WITHOUT_TAX_EFFECT:
+                logger.debug(f"Cash transaction type '{rct.type}' carries no tax effect. Skipping.")
             else:
-                logger.debug(f"Cash transaction type '{rct.type}' (Desc: '{rct.description}') for asset {asset_for_event.get_classification_key()} did not map to a specific domain event. Skipping.")
+                self._unprocessed_cash_row(
+                    rct, "no rule handles this type, so it is in no figure")
         return domain_events
 
 

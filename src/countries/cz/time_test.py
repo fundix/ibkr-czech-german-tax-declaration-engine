@@ -188,6 +188,16 @@ def evaluate_time_test(
             )
             continue
 
+        if getattr(item, "income_kind", None) == "payment_in_lieu_debit":
+            # A substitute dividend CHARGED to a short seller is a cost, not
+            # negative income: it must not reduce §8 (audit X25).
+            item.is_taxable = False
+            item.is_exempt = False
+            item.exemption_reason = None
+            item.included_in_tax_base = False
+            item.tax_review_status = CzTaxReviewStatus.PENDING_MANUAL_REVIEW
+            continue
+
         if item.item_type in _NO_TIME_TEST_ITEM_TYPES:
             # Income items and options — always taxable, no time test
             item.is_taxable = True

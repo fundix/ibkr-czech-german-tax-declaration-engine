@@ -1,7 +1,9 @@
 # src/identification/asset_resolver.py
+import logging
 import uuid
 from decimal import Decimal
-from typing import Dict, Set, Optional, Tuple, Any
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from src.domain.assets import (
     Asset, Stock, Bond, InvestmentFund, Option, Cfd, PrivateSaleAsset, CashBalance, Derivative # Changed Section23EstgAsset to PrivateSaleAsset
@@ -10,15 +12,55 @@ from src.domain.enums import AssetCategory, InvestmentFundType
 from src.classification.asset_classifier import AssetClassifier # Dependency
 from src.utils.type_utils import safe_decimal, parse_ibkr_date
 
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class IdentityConflict:
+    """A row merged with an asset by its symbol while its own conid or ISIN
+    differs from the asset's (audit V22)."""
+    symbol: str
+    existing_conid: Optional[str]
+    existing_isin: Optional[str]
+    row_conid: Optional[str]
+    row_isin: Optional[str]
+
+    @property
+    def identifiers(self) -> Set[str]:
+        return {x for x in (self.existing_conid, self.existing_isin,
+                            self.row_conid, self.row_isin) if x}
+
+
 class AssetResolver:
     def __init__(self, asset_classifier: AssetClassifier):
         self.asset_classifier: AssetClassifier = asset_classifier
         self.alias_map: Dict[str, Asset] = {}
         self.assets_by_internal_id: Dict[uuid.UUID, Asset] = {}
+        # Rows merged with an asset by symbol although their conid/ISIN
+        # differs from it (see get_or_create_asset).
+        self.identity_conflicts: List["IdentityConflict"] = []
 
     def get_asset_by_id(self, internal_asset_id: uuid.UUID) -> Optional[Asset]:
         """Retrieves an asset by its internal UUID."""
         return self.assets_by_internal_id.get(internal_asset_id)
+
+    @staticmethod
+    def _identity_conflict(asset: Asset, conid: Optional[str],
+                           isin: Optional[str]) -> bool:
+        """Whether a row's own identifiers say it is NOT *asset*.
+
+        The conid decides when both sides have one: IBKR keeps it through an
+        ISIN change, so a different ISIN under the same conid is the same
+        security. Only without a conid on either side does the ISIN decide.
+        """
+        if isin and asset.ibkr_isin and isin == asset.ibkr_isin:
+            # One security listed on two exchanges: two conids, one ISIN.
+            return False
+        if conid and asset.ibkr_conid:
+            return conid != asset.ibkr_conid
+        if isin and asset.ibkr_isin:
+            return isin != asset.ibkr_isin
+        return False
 
     def get_asset_by_alias(self, alias_key: str) -> Optional[Asset]:
         """Retrieves an asset by one of its alias strings."""
@@ -177,9 +219,31 @@ class AssetResolver:
         current_row_aliases = self._generate_aliases(isin, conid, symbol, currency, ibkr_asset_class)
 
         found_assets: Set[Asset] = set()
+        symbol_alias = f"SYMBOL:{symbol}" if symbol else None
         for alias_str in current_row_aliases:
-            if alias_str in self.alias_map:
-                found_assets.add(self.alias_map[alias_str])
+            hit = self.alias_map.get(alias_str)
+            if hit is None:
+                continue
+            if alias_str == symbol_alias and self._identity_conflict(hit, conid, isin):
+                # Same ticker, other conid/ISIN. Either one security that got a
+                # new identifier (an ISIN change, a split with a new ISIN -- the
+                # corporate actions then name both under one ActionID), or two
+                # securities sharing a ticker, which must not share a FIFO
+                # ledger (audit V22). The resolver cannot tell which; it keeps
+                # merging -- splitting would break every identifier change --
+                # and records the conflict for the pipeline to explain away
+                # or report.
+                conflict = IdentityConflict(
+                    symbol=symbol,
+                    existing_conid=hit.ibkr_conid, existing_isin=hit.ibkr_isin,
+                    row_conid=conid, row_isin=isin)
+                if conflict not in self.identity_conflicts:
+                    self.identity_conflicts.append(conflict)
+                    logger.warning(
+                        f"Symbol {symbol} carries two identities (conid "
+                        f"{hit.ibkr_conid or '?'} / ISIN {hit.ibkr_isin or '?'} and conid "
+                        f"{conid or '?'} / ISIN {isin or '?'}); treated as one security.")
+            found_assets.add(hit)
 
         asset_instance: Asset
         if not found_assets:
