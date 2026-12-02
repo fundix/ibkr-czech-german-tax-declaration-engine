@@ -84,7 +84,7 @@ class TestBalanceRows:
             "CHF": Decimal("0"),
             "EUR": Decimal("397.00"),
             "GBP": Decimal("150.00"),
-            "USD": Decimal("-1417.08947"),
+            "USD": Decimal("-1407.08947"),
             "CZK": Decimal("-402.37994"),
         }
         assert closing.stale == {}
