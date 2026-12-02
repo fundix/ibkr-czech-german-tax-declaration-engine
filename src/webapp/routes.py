@@ -208,7 +208,12 @@ def runs_page(request: Request):
         runs=svc.list_runs(),
         current_year=current_year,
         flex_configured=flex.configured,
-        auto_fetch=svc.should_auto_fetch(current_year),
+        # The page POSTs the download on load. Opened from another site
+        # (window.open, a link) it must not: only a visit of the user's own
+        # -- typed, bookmarked, or from the GUI itself (review of W22).
+        auto_fetch=(svc.should_auto_fetch(current_year)
+                    and request.headers.get("sec-fetch-site", "none")
+                    in ("same-origin", "none")),
         dataset_age=svc.dataset_age_hours(current_year),
         running_job=_running_fetch(svc),
     )
@@ -540,7 +545,24 @@ def download(request: Request, run_id: str, mode: str, fmt: str):
     path = svc.export_path(run_id, mode, fmt)
     if path is None:
         return Response(status_code=404)
-    return FileResponse(path, filename=f"cz_tax_{run_id}.{mode}.{fmt}")
+    # The exports are written when the run is computed, so the warnings the
+    # app learns about a run later (year not settled, an older version, rates
+    # or amounts missing) never reached them (audit E04). The file name says
+    # so, and the JSON carries the run's notes.
+    meta = svc.get_run(run_id) or {}
+    flagged = any(meta.get(k) for k in (
+        "computed_before_year_settled", "computed_by_older_version",
+        "missing_amounts", "unverified_rate_dates"))
+    name = f"cz_tax_{run_id}.{mode}{'.UPOZORNENI' if flagged else ''}.{fmt}"
+    if fmt == "json" and meta.get("notes"):
+        import json as _json
+        data = _json.loads(path.read_text(encoding="utf-8"))
+        data["run_notes"] = meta["notes"]
+        return Response(
+            _json.dumps(data, ensure_ascii=False, indent=2),
+            media_type="application/json",
+            headers={"Content-Disposition": f'attachment; filename="{name}"'})
+    return FileResponse(path, filename=name)
 
 
 # ---------------------------------------------------------------------------

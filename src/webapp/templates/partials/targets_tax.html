@@ -7,11 +7,12 @@
       title="Simulace přeskočila starší kusy, aby počítala právě ty, kterých se zóna týká.">přeskočeno {{ skip_quantity }} starších ks</span>{% endif %}
   </p>
   <p class="note"><strong>Odhad, ne daňové poradenství.</strong> Náklady se přepočítávají
-    dnešním kurzem ČNB (engine v přiznání použije kurz k datu pořízení), počítá se
-    plochých 15 % bez pásma 23 %, bez zápočtu ztrát z ostatních titulů a bez §38f.
+    dnešním kurzem ČNB (engine v přiznání použije kurz k datu pořízení). Daň je přírůstek
+    daně roku: zisk se započte s letošními zisky a ztrátami stejného druhu, sazba 15/23 %
+    podle celého základu z IBKR, bez §38f.
     {% if pairing_method and pairing_method != "fifo" %}
-    Simulace jede FIFO, ale běh je spočítaný metodou
-    <code>{{ pairing_method }}</code> — čísla se proto s přiznáním rozejdou.
+    Karta níže bere loty metodou výpočtu <code>{{ pairing_method }}</code>; řádek žebříku
+    nad ní počítá podle FIFO, takže se mohou lišit.
     {% endif %}
   </p>
 </section>

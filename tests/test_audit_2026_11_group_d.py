@@ -27,9 +27,11 @@ from tests.test_webapp_services import _sim_position, stub_service  # noqa: F401
 THIS_YEAR = date.today().year
 
 
-def _result(*, existing="715704.73", sec_gains="0", sec_losses="0", base="0"):
+def _result(*, existing="715704.73", sec_gains="0", sec_losses="0", base="0",
+            limit_applied="0"):
     return {"sections": {
         "cz_10_summary": {"line_items": {
+            "annual_limit_applied": limit_applied,
             "annual_limit_eligible_proceeds_czk": existing,
             "annual_limit_threshold_czk": "100000.00",
             "sec_taxable_gains_czk": sec_gains,
@@ -75,11 +77,18 @@ class TestW14MarginalTax:
         assert sim["estimated_tax_czk"] == Decimal("690.00")   # 3000 × 23 %
 
     def test_crossing_the_annual_limit_is_flagged(self, stub_service):
-        # 90 000 realised so far, + 30 × 400 = 12 000: over 100 000.
-        sim = _simulate(stub_service, "30", _result(existing="90000"))
+        # 90 000 realised so far and exempt by the limit, + 30 × 400 = 12 000:
+        # over 100 000.
+        sim = _simulate(stub_service, "30", _result(existing="90000", limit_applied="1"))
 
         assert sim["annual_limit"]["under_limit"] is False
         assert sim["limit_crossed"] is True
+
+    def test_crossing_it_when_the_limit_exempted_nothing_is_no_news(self, stub_service):
+        # The 90 000 were exempt by the time test: nothing becomes taxable.
+        sim = _simulate(stub_service, "30", _result(existing="90000", limit_applied="0"))
+
+        assert sim["limit_crossed"] is False
 
     def test_staying_under_the_limit_is_tax_free(self, stub_service):
         sim = _simulate(stub_service, "10", _result(existing="50000"))

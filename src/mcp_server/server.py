@@ -50,7 +50,8 @@ def create_server(service: Optional[RunService] = None) -> FastMCP:
             "e.g. one computed with a different pairing method. To explain a "
             "method or FX difference, run run_pipeline twice and call "
             "compare_runs. The sale simulator converts at today's ČNB rate "
-            "(approximation) and estimates the 15% rate only."
+            "(approximation) and estimates the tax the sale adds to the "
+            "year (netted with this year's §10 results, 15/23 %)."
         ),
     )
 
@@ -99,8 +100,8 @@ def create_server(service: Optional[RunService] = None) -> FastMCP:
     # ------------------------------------------------------------------
 
     @mcp.tool()
-    def list_datasets() -> dict:
-        """List uploaded IBKR datasets per tax year (file completeness) and the latest computed run for each year."""
+    def list_datasets(tax_year: Optional[int] = None, limit: int = 10) -> dict:
+        """List uploaded IBKR datasets per tax year (file completeness) and the latest computed run for each year, plus the newest runs (``limit``, default 10). Pass tax_year to list that year's runs instead -- the way to find the run_id of an older run of a year."""
         years = []
         for ds in svc.list_years():
             years.append({
@@ -113,7 +114,14 @@ def create_server(service: Optional[RunService] = None) -> FastMCP:
                 # None: an unmarked year is replayed as filed FIFO.
                 "filed": ds.filed,
             })
-        return _jsonable({"datasets": years, "runs": svc.list_runs(limit=10)})
+        if tax_year is None:
+            runs = svc.list_runs(limit=limit)
+        else:
+            # Filtered over every run: the newest ten soon all belong to the
+            # running year (audit E05, the class of W21).
+            runs = [m for m in svc.list_runs(limit=None)
+                    if m.get("tax_year") == tax_year][:limit]
+        return _jsonable({"datasets": years, "runs": runs})
 
     @mcp.tool()
     def run_pipeline(tax_year: int, fx_mode: str = "compare", pairing_method: str = "fifo") -> dict:
@@ -253,7 +261,7 @@ def create_server(service: Optional[RunService] = None) -> FastMCP:
     def simulate_sale(tax_year: int, symbol: str, quantity: float,
                       price: Optional[float] = None,
                       run_id: Optional[str] = None) -> dict:
-        """Simulate selling N units of an open position: FIFO lots consumed, exempt vs taxable gain (§4/1/u), 100k annual-limit interplay with this year's realized proceeds, 15% tax estimate, and the wait-until date after which remaining lots become exempt. price is optional (live quote / EOY price used); converts at today's ČNB rate — an approximation, not tax advice."""
+        """Simulate selling N units of an open position: lots consumed in the run's pairing method (LIFO newest first, weighted average at the average cost, optimal approximated by FIFO, options always FIFO), exempt vs taxable gain (§4/1/u), 100k annual-limit interplay with this year's realized proceeds (limit_crossed when the sale would end this year's limit exemption), the tax the sale adds to the year (netted with this year's §10 gains and losses of the same kind, 15 % / 23 % by the whole base; a closed year's run contributes nothing — closed_year_run), and the wait-until date after which remaining lots become exempt. price is optional (live quote / EOY price used); converts at today's ČNB rate — an approximation, not tax advice."""
         run_id = _require_run(tax_year, run_id)
         sim = svc.simulate_sale(
             run_id, symbol,
