@@ -22,6 +22,7 @@ from src.countries.base import TaxResultSection
 from src.countries.cz.config import CzTaxConfig
 from src.countries.cz.fx_mode_compare import CzFxModeComparison
 from src.countries.cz.pairing_compare import CzPairingComparison
+from src.countries.cz.review_flags import DO_NOT_FILE_MARKER, do_not_file_sections
 from src.countries.cz.fx_policy import uniform_fx_policy
 from src.countries.cz.uniform_rates import CzUniformRateProvider
 from src.countries.registry import get_tax_plugin
@@ -99,7 +100,32 @@ def run_cz_aggregation(
         getattr(processing_results, "trades_without_eur_value", None) or [])
     if no_eur is not None:
         result.sections[no_eur.section_key] = no_eur
+    _flag_blocking_sections_in_form(result)
     return result
+
+
+def _flag_blocking_sections_in_form(result: "TaxResult") -> None:
+    """Carry every "DO NOT FILE" section into the form mapping's warnings.
+
+    The form mapping is built inside the plugin, before the sections above
+    exist, so a year-end positions mismatch (audit X21) — or an unapplied
+    corporate action, an option closed at zero, a trade without a EUR value —
+    left the form page and form.json without a word that the figures must not
+    be filed.
+    """
+    form = (result.country_result or {}).get("form_mapping")
+    if form is None:
+        return
+    for key in do_not_file_sections(result.sections):
+        section = result.sections[key]
+        count = next(iter(section.line_items.values()), Decimal(0))
+        note = next(n for n in section.notes if DO_NOT_FILE_MARKER in n)
+        form.add_blocking_warning(
+            code=f"CZ_DAP_WARN_{key.upper()}",
+            label=f"{section.label} — NEPODÁVAT",
+            value=Decimal(count),
+            note=note,
+        )
 
 
 def input_issues_section(issues: List[str]) -> Optional[TaxResultSection]:

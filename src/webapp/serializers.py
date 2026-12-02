@@ -41,6 +41,9 @@ def format_czk(value: Any) -> str:
     except Exception:
         return str(value)
     formatted = f"{dec:,.2f}"
+    if formatted.startswith("-") and not any(c in "123456789" for c in formatted):
+        # A tiny negative rounds to zero: "0,00", not "-0,00" (audit D04).
+        formatted = formatted[1:]
     return formatted.replace(",", " ").replace(".", ",")
 
 

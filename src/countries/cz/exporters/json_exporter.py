@@ -15,6 +15,7 @@ from decimal import Decimal
 from typing import Any, Dict, IO, List, Optional, Union
 
 from src.countries.base import TaxResult
+from src.countries.cz.review_flags import do_not_file_sections
 
 logger = logging.getLogger(__name__)
 
@@ -126,6 +127,7 @@ def _build_json_structure(tax_result: TaxResult) -> Dict[str, Any]:
                    if d.get("tax_review_status") == "PENDING_MANUAL_REVIEW"]
     unlinked_wht_ids = [d["source_event_id"] for d in items_data
                         if d.get("item_type") == "OTHER"]
+    blocking = do_not_file_sections(tax_result.sections)
 
     # --- FTC summary ---
     ftc_data: Optional[Dict[str, Any]] = None
@@ -172,8 +174,22 @@ def _build_json_structure(tax_result: TaxResult) -> Dict[str, Any]:
             "pending_review_event_ids": pending_ids,
             "unlinked_wht_count": len(unlinked_wht_ids),
             "unlinked_wht_event_ids": unlinked_wht_ids,
+            # Section-level blocks, which pending_review_count (items only)
+            # never saw: a ledger that disagrees with the broker's year-end
+            # positions, and every other "DO NOT FILE" section (audit
+            # W19/X21).
+            "eoy_mismatch_count": _eoy_mismatch_count(tax_result),
+            "do_not_file": bool(blocking),
+            "do_not_file_sections": blocking,
         },
     }
+
+
+def _eoy_mismatch_count(tax_result: TaxResult) -> int:
+    section = tax_result.sections.get("eoy_reconciliation")
+    if section is None:
+        return 0
+    return int(section.line_items.get("mismatch_count", 0))
 
 
 def _netting_to_dict(netting: Any) -> Dict[str, Any]:

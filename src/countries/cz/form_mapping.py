@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
+from src.countries.cz.config import CzTaxConfig
 from src.countries.cz.foreign_tax_credit import CzForeignTaxCreditSummary
 from src.countries.cz.loss_offsetting import CzLossOffsettingResult
 from src.countries.cz.tax_items import CzTaxItem, CzTaxReviewStatus
@@ -121,6 +122,30 @@ class CzFormMappingResult:
                     return ln
         return None
 
+    def add_blocking_warning(self, code: str, label: str, value: Decimal,
+                             note: str) -> None:
+        """Put a "do not file" finding into the warnings section.
+
+        For findings decided after the mapping was built (the year-end
+        positions check, statement rows the run left out — audit X21): the
+        form page and form.json must say the figures are not to be filed,
+        not only the review page. A note already listed is not repeated.
+        """
+        section = self.get_section("CZ_FORM_WARNINGS")
+        if section is None:
+            section = CzFormSection(section_id="CZ_FORM_WARNINGS",
+                                    label="Upozornění a omezení")
+            self.sections.append(section)
+        if self.get_line(code) is None:
+            section.lines.append(CzFormLine(
+                code=code, label=label, value=value,
+                note="Výsledek nepodávat — důvod v poznámkách níže a v kontrole výsledku",
+            ))
+        if note and note not in section.notes:
+            section.notes.append(note)
+        if note and note not in self.limitation_notes:
+            self.limitation_notes.append(note)
+
 
 # ---------------------------------------------------------------------------
 # Builder
@@ -134,11 +159,15 @@ def build_form_mapping(
     taxable_interest: Decimal,
     currency: str,
     items: Optional[List[CzTaxItem]] = None,
+    tax_year: Optional[int] = None,
+    config: Optional[CzTaxConfig] = None,
 ) -> CzFormMappingResult:
     """
     Build a DAP-oriented form mapping from pre-computed tax results.
 
     All values are read-only from existing computations — no tax logic here.
+    *tax_year* and *config* only pick the §4 odst. 1 letters cited in the
+    labels (they were renumbered); without them the latest known are cited.
     """
     q = lambda v: v.quantize(TWO) if v is not None else ZERO
 
@@ -249,19 +278,26 @@ def build_form_mapping(
         official_line_ref="Příloha 2, ř. 209 → ř. 40 DAP",
     ))
 
-    # Supporting / audit info
+    # Supporting / audit info. Net results of the exempted sales (gains
+    # minus losses); the letter of §4 odst. 1 is the one valid for the year
+    # (audit V17) — none for a year whose letters are unverified.
     if netting:
+        cfg = config or CzTaxConfig()
+        exempt_note = ("Pouze podklad; nezahrnuto v DZD. Čistý výsledek "
+                       "osvobozených prodejů (zisky minus ztráty).")
         sec10.lines.append(CzFormLine(
             code="CZ_DAP_10_EXEMPT_TIME_TEST",
-            label="Osvobozeno – časový test (§4/1/u)",
+            label=("Osvobozeno – časový test "
+                   f"({cfg.paragraph_4_citation('time_test', tax_year)})"),
             value=q(netting.securities.exempt_time_test_total),
-            note="Pouze podklad; nezahrnuto v DZD",
+            note=exempt_note,
         ))
         sec10.lines.append(CzFormLine(
             code="CZ_DAP_10_EXEMPT_ANNUAL_LIMIT",
-            label="Osvobozeno – roční limit příjmů",
+            label=("Osvobozeno – roční limit příjmů "
+                   f"({cfg.paragraph_4_citation('annual_limit', tax_year)})"),
             value=q(netting.securities.exempt_annual_limit_total),
-            note="Pouze podklad; nezahrnuto v DZD",
+            note=exempt_note,
         ))
 
     sec10.notes.append("§10/4 expenses: acquisition costs and trade commissions are already reflected in cost basis / net proceeds per item; additional external expenses directly attributable to the sale (if any) must be added manually")

@@ -27,9 +27,11 @@ class CzSectionNetting:
     taxable_gains: Decimal = ZERO
     taxable_losses: Decimal = ZERO  # positive absolute value
     net_taxable: Decimal = ZERO
+    # Net (signed) result of the sales each title exempted; supporting
+    # figures only, outside the base.
     exempt_time_test_total: Decimal = ZERO
     exempt_annual_limit_total: Decimal = ZERO
-    pending_total: Decimal = ZERO
+    pending_total: Decimal = ZERO   # sum of absolute values, for review
     item_count_total: int = 0
     item_count_taxable: int = 0
     item_count_exempt: int = 0
@@ -111,11 +113,13 @@ class CzLossOffsettingResult:
         self.options.compute_net()
         self.currency.compute_net(self.currency_exemption_threshold,
                                   self.currency_exemption_enabled)
-        # The currency kind contributes only its floored figure: its loss is
-        # disregarded rather than allowed to reduce securities or options.
+        # Each kind contributes only its floored figure, as in the tax base
+        # (tax_liability floors securities and options the same way): a loss
+        # of one kind does not reduce another, and the total is never
+        # negative (audit V16). The kinds' own net_taxable keep the sign.
         self.combined_net_taxable = (
-            self.securities.net_taxable
-            + self.options.net_taxable
+            max(ZERO, self.securities.net_taxable)
+            + max(ZERO, self.options.net_taxable)
             + self.currency.net_taxable
         )
 
@@ -195,16 +199,28 @@ def compute_loss_offsetting(
                 # belongs to exempt income and cannot be claimed (§10 nets
                 # losses only within taxable income). The amount stays
                 # visible via pending_total for manual review.
+                #
+                # Not so for an item pending only because the annual limit
+                # could not be decided (audit X02): its time test already
+                # made it taxable, so the outcomes are "all taxable" or "all
+                # exempt". Keeping its gain but dropping its loss gave a base
+                # above both; it is netted as the taxable outcome instead.
                 if it.included_in_tax_base and gl >= ZERO:
                     sec.taxable_gains += gl
+                    sec.item_count_taxable += 1
+                elif it.included_in_tax_base and it.annual_limit_undeterminable:
+                    sec.taxable_losses += gl.copy_abs()
                     sec.item_count_taxable += 1
 
             elif it.is_exempt:
                 sec.item_count_exempt += 1
+                # Signed (audit V17): the net result of the exempt sales, in
+                # the unit of the taxable lines beside it. A sum of absolute
+                # values added a loss to a gain and meant nothing.
                 if it.exempt_due_to_annual_limit:
-                    sec.exempt_annual_limit_total += gl.copy_abs()
+                    sec.exempt_annual_limit_total += gl
                 else:
-                    sec.exempt_time_test_total += gl.copy_abs()
+                    sec.exempt_time_test_total += gl
 
             elif it.included_in_tax_base:
                 sec.item_count_taxable += 1

@@ -32,7 +32,11 @@ from src.countries.cz.fx_policy import (
     CzFxPolicyConfig,
     FxConversionRecord,
 )
-from src.countries.cz.annual_limit import evaluate_annual_limit, evaluate_exempt_income_cap
+from src.countries.cz.annual_limit import (
+    evaluate_annual_limit,
+    evaluate_exempt_income_cap,
+    missing_proceeds_disposals,
+)
 from src.countries.cz.currency_gains import (
     CzCurrencyRecognition, compute_currency_gains, rate_lookup_from_converter,
 )
@@ -189,10 +193,13 @@ class CzechTaxAggregator:
         netting.compute_combined()
         netting.annual_limit_eligible_proceeds = annual_limit_proceeds
         netting.annual_limit_threshold = self.config.annual_exempt_limit_czk
+        # Not when a disposal has no CZK proceeds: the total is then unknown
+        # and the limit was not granted (audit X02).
         netting.annual_limit_applied = (
             self.config.annual_exempt_limit_enabled
             and annual_limit_proceeds <= self.config.annual_exempt_limit_czk
             and annual_limit_proceeds > ZERO
+            and not missing_proceeds_disposals(items)
         )
 
         # --- Phase 5: Aggregate §8 income (dividends, interest) ---
@@ -415,6 +422,8 @@ class CzechTaxAggregator:
             taxable_interest=int_taxable,
             currency=cur,
             items=items,
+            tax_year=tax_year,
+            config=self.config,
         )
 
         return TaxResult(

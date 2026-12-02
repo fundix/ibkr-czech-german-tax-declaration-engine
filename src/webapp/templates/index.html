@@ -46,6 +46,9 @@
       {% if run.summary.daily and run.summary.daily.missing_amount_count %}
       <p><span class="badge warn" title="V dani chybí částky — chybí kurz, nebo hotovostní kniha nesouhlasí se zůstatky IBKR. Daň je podhodnocená; podrobnosti v kontrole výsledku.">chybí částky — nepodávat</span></p>
       {% endif %}
+      {% if run.summary.daily and run.summary.daily.eoy_mismatch_count %}
+      <p><span class="badge warn" title="Kniha nesouhlasí s pozicemi brokera ke konci roku ({{ run.summary.daily.eoy_mismatch_count }}) — chybí, přebývá nebo je špatně spárovaný obchod. Podrobnosti v kontrole výsledku.">nesoulad pozic — nepodávat</span></p>
+      {% endif %}
       {% if run.computed_before_year_settled or run.unsettled_statements_from %}
       <p><span class="badge warn" title="Výpočet nebo výpisy jsou z doby, kdy rok ještě nebyl uzavřený — stáhněte výpisy znovu a přepočítejte.">neúplný rok — přepočítat</span></p>
       {% elif run.computed_by_older_version %}

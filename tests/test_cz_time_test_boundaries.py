@@ -225,8 +225,9 @@ class TestExemptLoss:
         assert s.line_items["sec_taxable_losses_czk"] == Decimal("0.00")
         # Only the taxable gain should be in taxable_gains
         assert s.line_items["sec_taxable_gains_czk"] > Decimal("0")
-        # Exempt total should reflect the loss (absolute value) under time_test
-        assert s.line_items["sec_exempt_time_test_czk"] > Decimal("0")
+        # The exempt total is the signed net of the exempt sales: here the
+        # loss alone (audit 2026-11 V17; it was an absolute value before).
+        assert s.line_items["sec_exempt_time_test_czk"] < Decimal("0")
 
 
 # =========================================================================

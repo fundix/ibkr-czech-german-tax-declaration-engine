@@ -746,10 +746,14 @@ def targets_zone_tax(request: Request, symbol: str, zone_id: str,
 
 
 @router.get("/targets/import", response_class=HTMLResponse)
-def targets_import_form(request: Request, run_id: Optional[str] = None):
+def targets_import_form(request: Request, run_id: Optional[str] = None,
+                        error: str = ""):
+    # targets_import_apply redirects here with ?error=… when the store
+    # refuses the rows; the template shows it (audit D05).
     svc = _svc(request)
     active_run, meta = _targets_run(svc, run_id)
-    return _tpl(request, "targets_import.html", meta=meta, run_id=active_run)
+    return _tpl(request, "targets_import.html", meta=meta, run_id=active_run,
+                error=error)
 
 
 @router.post("/targets/import/preview", response_class=HTMLResponse)
