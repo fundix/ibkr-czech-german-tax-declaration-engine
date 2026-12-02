@@ -50,9 +50,14 @@ If `acquisition_date` is missing, the item is marked `PENDING_MANUAL_REVIEW` and
 
 ### Annual Exempt Limit (100k CZK)
 
-If total gross disposal proceeds (`proceeds_czk`) for eligible security disposals do not exceed CZK 100,000, those items are exempt (2025+ amendment).
+If total gross disposal proceeds for eligible security disposals do not exceed CZK 100,000, those items are exempt (2025+ amendment).
 
-- Uses `proceeds_czk` (gross proceeds), not gain/loss
+- Uses the proceeds BEFORE the costs of the sale (`proceeds_before_costs_czk`), not gain/loss
+  and not the net proceeds: the commission and the transaction tax are added back, and so is
+  a premium paid on an exercised put; a premium received on an assigned call stays in. The
+  statute speaks of income ("úhrn příjmů"), which the costs of the sale do not reduce (audit
+  2026-11 V15). An item without that figure (an estimated or carried-over short lot) falls
+  back to the net `proceeds_czk`
 - **ALL** security disposals count toward the sum, time-test-exempt ones included.
   The threshold is tested on the year's total gross proceeds from transfers, and
   only then does the title flip the still-taxable items. The two exemption
@@ -167,7 +172,7 @@ consequences and only one of them belongs on the return:
 | Field | Meaning | Where it goes |
 |---|---|---|
 | `treaty_excess_ftc` | withheld **above** the treaty rate (`paid − preliminary`) | **Not on the return.** §38f odst. 5 counts foreign tax only up to the treaty rate — this is a refund claim against the source state, and usually signals a missing form (W-8BEN for US) |
-| `uncredited_ftc` | treaty-eligible credit lost to the §38f/1 proportional or §38f/8 per-state cap | **Příloha 3, ř. 329**; deductible as an expense under §24 odst. 2 písm. ch) in the following period |
+| `uncredited_ftc` | treaty-eligible credit lost to the §38f/1 proportional or §38f/8 per-state cap | **Příloha 3, ř. 329**; an expense under §24 odst. 2 písm. ch) in the following period, but only against income with actual expenses under §24 (§7 or §9 without a flat-rate allowance) — it never reduces a §8 or §10 base |
 
 Mapping the *total* onto ř. 329 contradicts that line's own definition (ř. 323 −
 ř. 328) and would carry over-withheld foreign tax forward as if it were a Czech
@@ -189,7 +194,7 @@ DAP-oriented output with stable internal line codes (e.g. `CZ_DAP_8_DIVIDENDS`, 
 
 | Area | Status | Detail |
 |------|--------|--------|
-| Treaty verification | Verified (2026-07, extended 2026-08 and 2026-11) | `country_credit_caps` ship 17 verified portfolio-dividend caps with Sb. citations (NL/FR/AT/LU are 10 %, not 15 %; SE/CN/KZ 10 %, HK and KR 5 %). A country **absent** from the dict falls back to the 15 % default, which credits too much wherever the real treaty cap is lower — the FTC record carries `cap_rate_defaulted` and the dividends page marks those rows. One cap per country applies to all WHT — interest caps differ (often 0 %); review interest WHT rows manually |
+| Treaty verification | Verified (2026-07, extended 2026-08 and 2026-11) | `country_credit_caps` ship 17 verified portfolio-dividend caps with Sb. citations (NL/FR/AT/LU are 10 %, not 15 %; SE/CN/KZ 10 %, HK and KR 5 %). A country **absent** from the dict falls back to the 15 % default, which credits too much wherever the real treaty cap is lower — the FTC record carries `cap_rate_defaulted` and the dividends page marks those rows. Interest WHT is capped by `country_interest_credit_caps` (treaty Art. 11) where the state is listed — so far Ireland, 0 % (163/1996 Sb.); interest WHT of any other state keeps the dividend cap and goes to manual review |
 | Jednotný kurz (uniform rate) | Implemented (2026-07) | `--cz-fx-mode uniform` uses the GFŘ uniform rates (`uniform_rates.py`, pokyny D-49/D-66/D-75 transcribed); `--cz-fx-mode compare` computes both modes and reports the cheaper one. §10 disposal legs convert via the EUR-enriched amounts (approximation until per-leg original-currency data exists — M17/M18) |
 | Pairing method (§10) | Implemented (2026-07) | `--cz-pairing-method fifo/lifo/weighted_average/optimal/compare` (`pairing.py`, `pairing_solver.py`). `optimal` solver covers long securities only — options, shorts, and assets with a mid-year corp action / capital repayment stay FIFO; objective in CZK of one FX mode (not with `compare`), trade order within a day respected, open lots rebuilt from the assignment; blind to the 100k all-or-nothing cliff (every method is scored by the real aggregator — compare before filing). Earlier years replay with their filed method (`filed_years.json`, „Podáno"; optimal via its stored plan). Web GUI offers single methods; the full FX×method matrix is CLI-only |
 | Pre-2014 acquisition rule | Implemented (2026-07) | Securities acquired before 2014-01-01 use the 6-month test (čl. II bod 5, 344/2013 Sb.); assumes direct issuer share ≤ 5 % (noted on items) |
@@ -261,5 +266,5 @@ These are explicitly documented in the code and output:
 3. **Treaty caps** are configurable. The 17 countries in `country_credit_caps` were
    verified against the SZDZ texts with Sb. citations; anything outside that dict
    falls back to the 15 % default and is flagged `cap_rate_defaulted`.
-4. **Annual limit** uses `proceeds_czk` (gross disposal proceeds), matching the legislative term "příjem".
+4. **Annual limit** uses the proceeds before the costs of the sale (`proceeds_before_costs_czk`, falling back to `proceeds_czk`), matching the legislative term "příjem".
 5. **Time test** uses simple day count (holding_period_days > 3×365), not calendar-year boundary logic.

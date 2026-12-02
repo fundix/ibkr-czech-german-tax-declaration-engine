@@ -76,6 +76,13 @@ class RealizedGainLoss:
     # disposal is unchanged.
     cost_basis_components_eur: Optional[List[Tuple[str, Decimal]]] = None
 
+    # What this portion of the sale brought in BEFORE the costs of the sale
+    # (commission, transaction tax, a premium paid on an exercised put) —
+    # the income ("příjem") the Czech 100 000 CZK limit is tested on (audit
+    # V15). None where the ledger has no such figure (an estimated, snapshot
+    # or carried-over short lot); total_realization_value_eur stands in.
+    total_realization_value_before_costs_eur: Optional[Decimal] = None
+
     def __post_init__(self):
         if not self.holding_period_start:
             self.holding_period_start = self.acquisition_date

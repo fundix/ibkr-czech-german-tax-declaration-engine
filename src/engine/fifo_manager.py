@@ -72,6 +72,30 @@ def _original_cost_of_buy(trade_event) -> Tuple[Optional[Decimal], Optional[str]
     return gross.copy_abs() + commission + tax, currency.upper()
 
 
+def proceeds_before_sale_costs_eur(trade_event) -> Optional[Decimal]:
+    """What a sale brought in before its own costs, in EUR, or ``None``.
+
+    The net proceeds the ledger realises are the gross price less the
+    commission and the transaction tax (``enrichment``), plus a premium
+    received on an assigned call or less a premium paid on an exercised put
+    (``trade_processor``). The Czech 100 000 CZK limit is tested on income
+    ("úhrn příjmů", §4 odst. 1 ZDP), before the costs of the sale (audit V15):
+    the charges are added back, and so is a premium paid — also a cost of
+    the sale — by never going below the gross price. A premium received is
+    income and stays in (owner's choice of 2026-12-02).
+    """
+    net = getattr(trade_event, "net_proceeds_or_cost_basis_eur", None)
+    if net is None:
+        return None
+    commission = getattr(trade_event, "commission_eur", None) or Decimal(0)
+    tax = getattr(trade_event, "transaction_tax_eur", None) or Decimal(0)
+    before = net + commission + tax
+    gross = getattr(trade_event, "gross_amount_eur", None)
+    if gross is not None and before < gross.copy_abs():
+        before = gross.copy_abs()
+    return before
+
+
 def _long_lot_sort_key(lot: "FifoLot"):
     """Consumption order for long lots.
 
@@ -471,6 +495,11 @@ class ShortFifoLot:
     # which the FIFO tie-break compares. Read by nothing that computes a figure.
     carried_from: Optional[str] = None
 
+    # Per unit, what the opening sale brought in before its costs (see
+    # proceeds_before_sale_costs_eur). None where unknown: an estimated,
+    # snapshot or carried-over lot.
+    unit_proceeds_before_costs_eur: Optional[Decimal] = None
+
     def __post_init__(self):
         if str(self.source_transaction_id).startswith(SOY_FALLBACK_PREFIX):
             self.opening_date_estimated = True
@@ -511,6 +540,8 @@ class TaxYearSale:
     sale_date: str
     quantity: Decimal
     unit_proceeds_eur: Decimal
+    # Per unit, before the costs of the sale (audit V15); None if unknown.
+    unit_proceeds_before_costs_eur: Optional[Decimal] = None
 
 
 @dataclass
@@ -823,7 +854,8 @@ class FifoLedger:
                             opening_date=lot.opening_date, quantity_shorted=qty_from_this_lot,
                             unit_sale_proceeds_eur=lot.unit_sale_proceeds_eur, # Renamed
                             total_sale_proceeds_eur=self.ctx.multiply(qty_from_this_lot, lot.unit_sale_proceeds_eur), # Renamed
-                            source_transaction_id=lot.source_transaction_id
+                            source_transaction_id=lot.source_transaction_id,
+                            unit_proceeds_before_costs_eur=lot.unit_proceeds_before_costs_eur,
                         )
                         self.short_lots.append(final_short_lot)
                         qty_to_assign -= qty_from_this_lot
@@ -1274,6 +1306,11 @@ class FifoLedger:
                     source_transaction_id=source_transaction_id,
                     opening_date_estimated=lot.opening_date_estimated,
                     carried_from=f"{carried_from_prefix}:{lot.source_transaction_id}",
+                    unit_proceeds_before_costs_eur=(
+                        None if lot.unit_proceeds_before_costs_eur is None
+                        else self.ctx.divide(
+                            self.ctx.multiply(lot.unit_proceeds_before_costs_eur,
+                                              lot.quantity_shorted), new_qty)),
                 ))
 
         # COMMIT — cannot fail.
@@ -1537,12 +1574,16 @@ class FifoLedger:
             logger.warning(f"TradeEvent {trade_event.ibkr_transaction_id} (SELL_SHORT_OPEN) has zero quantity after quantization, skipping lot creation.")
             return
         sale_proceeds_eur_per_unit = self.ctx.divide(total_sale_proceeds_eur, lot_qty_shorted_contracts_or_units)
+        before_costs = proceeds_before_sale_costs_eur(trade_event)
 
         new_short_lot = ShortFifoLot(
             opening_date=trade_event.event_date, quantity_shorted=lot_qty_shorted_contracts_or_units,
             unit_sale_proceeds_eur=sale_proceeds_eur_per_unit, # Renamed
             total_sale_proceeds_eur=total_sale_proceeds_eur,
-            source_transaction_id=trade_event.ibkr_transaction_id
+            source_transaction_id=trade_event.ibkr_transaction_id,
+            unit_proceeds_before_costs_eur=(
+                None if before_costs is None
+                else self.ctx.divide(before_costs, lot_qty_shorted_contracts_or_units)),
         )
         self.short_lots.append(new_short_lot)
         self.short_lots.sort(key=lambda lot: (parse_ibkr_date(lot.opening_date) or datetime.min.date(), numeric_tx_sort_key(lot.source_transaction_id)))
@@ -1637,6 +1678,12 @@ class FifoLedger:
 
         if quantity_to_realize == Decimal(0): return []
         sale_proceeds_eur_per_unit_for_event = self.ctx.divide(total_sale_proceeds_for_event, quantity_to_realize)
+        # The same sale before its costs: what the CZ annual limit is tested
+        # on (audit V15).
+        _before_costs_total = proceeds_before_sale_costs_eur(sale_event)
+        before_costs_per_unit_for_event: Optional[Decimal] = (
+            None if _before_costs_total is None
+            else self.ctx.divide(_before_costs_total, quantity_to_realize))
 
         realized_gains_losses: List[RealizedGainLoss] = []
         quantity_remaining_to_realize = quantity_to_realize
@@ -1752,6 +1799,10 @@ class FifoLedger:
                     holding_period_start=current_lot.holding_period_start,
                     holding_period_start_estimated=current_lot.holding_period_start_estimated,
                     is_acquisition_estimated=current_lot.acquisition_date_estimated,
+                    total_realization_value_before_costs_eur=(
+                        None if before_costs_per_unit_for_event is None
+                        else self.ctx.multiply(quantity_from_this_lot,
+                                               before_costs_per_unit_for_event)),
                 )
                 # Only where the cost is not simply the lot's own, paid on its
                 # cost date: a plain FIFO/LIFO disposal stays as it was.
@@ -1774,6 +1825,7 @@ class FifoLedger:
                 sale_date=sale_event.event_date,
                 quantity=self.ctx.subtract(quantity_to_realize, quantity_remaining_to_realize),
                 unit_proceeds_eur=sale_proceeds_eur_per_unit_for_event,
+                unit_proceeds_before_costs_eur=before_costs_per_unit_for_event,
             ))
 
         if pool_avg_unit_cost is not None:
@@ -1803,6 +1855,7 @@ class FifoLedger:
                     unit_sale_proceeds_eur=sale_proceeds_eur_per_unit_for_event,
                     total_sale_proceeds_eur=flip_proceeds_total,
                     source_transaction_id=sale_event.ibkr_transaction_id or str(sale_event.event_id),
+                    unit_proceeds_before_costs_eur=before_costs_per_unit_for_event,
                 )
                 self.short_lots.append(flip_lot)
                 self.short_lots.sort(key=lambda lot: (parse_ibkr_date(lot.opening_date) or datetime.min.date(), numeric_tx_sort_key(lot.source_transaction_id)))
@@ -1906,6 +1959,10 @@ class FifoLedger:
                     gross_gain_loss_eur=gross_gain_loss, holding_period_days=holding_period_days,
                     fund_type_at_sale=self.fund_type if self.asset_category == AssetCategory.INVESTMENT_FUND else None,
                     is_acquisition_estimated=current_short_lot.opening_date_estimated,
+                    total_realization_value_before_costs_eur=(
+                        None if current_short_lot.unit_proceeds_before_costs_eur is None
+                        else self.ctx.multiply(quantity_covered_from_this_lot,
+                                               current_short_lot.unit_proceeds_before_costs_eur)),
                 )
                 if self._tax_classifier is not None:
                     self._tax_classifier(rgl)
@@ -1985,6 +2042,12 @@ class FifoLedger:
             else:
                 new_proceeds_per_unit = self.ctx.divide(original_total_proceeds, new_quantity)
 
+            if short_lot.unit_proceeds_before_costs_eur is not None:
+                short_lot.unit_proceeds_before_costs_eur = (
+                    Decimal(0) if new_quantity == Decimal(0)
+                    else self.ctx.divide(
+                        self.ctx.multiply(short_lot.unit_proceeds_before_costs_eur,
+                                          original_quantity), new_quantity))
             short_lot.quantity_shorted = new_quantity
             short_lot.unit_sale_proceeds_eur = new_proceeds_per_unit # Renamed
             logger.debug(f"  Adjusted Short Lot (Src: {short_lot.source_transaction_id}): New Qty={short_lot.quantity_shorted}, New Proceeds/Unit={short_lot.unit_sale_proceeds_eur}, Total Proceeds (Unchanged)={short_lot.total_sale_proceeds_eur}") # Renamed

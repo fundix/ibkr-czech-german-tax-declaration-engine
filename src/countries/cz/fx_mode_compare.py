@@ -56,6 +56,34 @@ def _liability_line(result: TaxResult, line: str) -> Optional[Decimal]:
     return Decimal(value) if value is not None else None
 
 
+_SEP_RECOMMENDED_LINE = "sep_recommended_separate"
+_SEP_TOTAL_LINE = "sep_total_tax_czk"
+
+
+def uses_separate_base(result: Optional[TaxResult]) -> bool:
+    """True when *result* recommends the §16a separate base for foreign §8
+    income (strictly cheaper by more than rounding)."""
+    if result is None:
+        return False
+    return (_liability_line(result, _SEP_RECOMMENDED_LINE) == Decimal(1)
+            and _liability_line(result, _SEP_TOTAL_LINE) is not None)
+
+
+def recommended_final_tax(result: Optional[TaxResult]) -> Optional[Decimal]:
+    """The tax *result* recommends paying: the §16a separate-base total when
+    that is recommended, else the general-base tax after the credit.
+
+    Every "which choice is cheaper" verdict ranks by this figure (audit V18):
+    a choice that is dearer in the general base can still be the cheapest
+    once its own §16a election is taken into account.
+    """
+    if result is None:
+        return None
+    if uses_separate_base(result):
+        return _liability_line(result, _SEP_TOTAL_LINE)
+    return _liability_line(result, _FINAL_LINE)
+
+
 @dataclass
 class CzFxModeComparison:
     """Final-liability comparison of DAILY vs UNIFORM FX modes."""
@@ -72,16 +100,25 @@ class CzFxModeComparison:
         return _liability_line(self.uniform, _FINAL_LINE)
 
     @property
+    def daily_recommended_tax(self) -> Optional[Decimal]:
+        return recommended_final_tax(self.daily)
+
+    @property
+    def uniform_recommended_tax(self) -> Optional[Decimal]:
+        return recommended_final_tax(self.uniform)
+
+    @property
     def incomplete(self) -> bool:
         return is_incomplete(self.daily) or is_incomplete(self.uniform)
 
     @property
     def cheaper_mode(self) -> Optional[str]:
-        """"daily" / "uniform" / "equal"; None if either run lacks a figure
-        or has amounts missing from its tax."""
+        """"daily" / "uniform" / "equal" by the tax each mode recommends
+        paying (with its §16a election, if recommended); None if either run
+        lacks a figure or has amounts missing from its tax."""
         if self.incomplete:
             return None
-        d, u = self.daily_final_tax, self.uniform_final_tax
+        d, u = self.daily_recommended_tax, self.uniform_recommended_tax
         if d is None or u is None:
             return None
         if d == u:
@@ -105,17 +142,28 @@ class CzFxModeComparison:
             d_s = f"{d:,.2f}" if d is not None else "n/a"
             u_s = f"{u:,.2f}" if u is not None else "n/a"
             lines.append(f"{label:<28}{d_s:>14}{u_s:>16}")
+        if uses_separate_base(self.daily) or uses_separate_base(self.uniform):
+            row = []
+            for result in (self.daily, self.uniform):
+                value = recommended_final_tax(result)
+                text = f"{value:,.2f}" if value is not None else "n/a"
+                row.append(text + ("*" if uses_separate_base(result) else ""))
+            lines.append(f"{'doporučená daň':<28}{row[0]:>14}{row[1]:>16}")
+            lines.append("* se samostatným základem §16a pro zahraniční příjmy §8")
 
-        d, u = self.daily_final_tax, self.uniform_final_tax
+        d, u = self.daily_recommended_tax, self.uniform_recommended_tax
         if self.incomplete:
             lines.append(INCOMPLETE_VERDICT_CS)
         elif d is not None and u is not None:
             delta = (d - u).copy_abs()
+            mode = self.cheaper_mode
+            winner = {"daily": self.daily, "uniform": self.uniform}.get(mode)
+            with_16a = " se samostatným základem §16a" if uses_separate_base(winner) else ""
             verdict = {
-                "daily": f"Výhodnější je DENNÍ kurz (úspora {delta:,.2f} CZK).",
-                "uniform": f"Výhodnější je JEDNOTNÝ kurz (úspora {delta:,.2f} CZK).",
+                "daily": f"Výhodnější je DENNÍ kurz{with_16a} (úspora {delta:,.2f} CZK).",
+                "uniform": f"Výhodnější je JEDNOTNÝ kurz{with_16a} (úspora {delta:,.2f} CZK).",
                 "equal": "Oba režimy vycházejí stejně.",
-            }[self.cheaper_mode]
+            }[mode]
             lines.append(verdict)
         lines += [
             "Pozn.: režim se volí pro CELÝ rok a všechny měny najednou;",

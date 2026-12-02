@@ -172,8 +172,10 @@ class TestGoldenUniformMode(_UniformGoldenBase):
         assert q2(div_line["wht_paid_czk"]) == Decimal("349.20")
 
         s10 = cz_result.sections["cz_10_summary"].line_items
-        # Includes time-test-exempt proceeds (see test_golden_e2e_cz).
-        assert q2(s10["annual_limit_eligible_proceeds_czk"]) == Decimal("183135.63")
+        # Includes time-test-exempt proceeds (see test_golden_e2e_cz), before
+        # the costs of the sale (audit 2026-11 V15): the two 1 USD sale
+        # commissions add 45.97 CZK to the 183,135.63 of net proceeds.
+        assert q2(s10["annual_limit_eligible_proceeds_czk"]) == Decimal("183181.60")
         assert Decimal(s10["annual_limit_applied"]) == 0
 
         liab = cz_result.sections["cz_tax_liability"].line_items

@@ -136,11 +136,15 @@ def _build_demands(rgls: List[RealizedGainLoss]) -> Optional[List[SaleDemand]]:
         total_proceeds = sum((r.total_realization_value_eur for r in group), ZERO)
         if total_qty <= ZERO:
             return None
+        befores = [r.total_realization_value_before_costs_eur for r in group]
         demands.append(SaleDemand(
             sale_date=sale_date,
             quantity=total_qty,
             unit_proceeds_eur=total_proceeds / total_qty,
             originating_event_id=event_id,
+            unit_proceeds_before_costs_eur=(
+                None if any(b is None for b in befores)
+                else sum(befores, ZERO) / total_qty),
         ))
     return demands
 
@@ -180,6 +184,9 @@ def _emit_rgls(
             holding_period_start_estimated=lot.holding_start_estimated,
             fund_type_at_sale=template.fund_type_at_sale,
             is_acquisition_estimated=lot.estimated,
+            total_realization_value_before_costs_eur=(
+                None if sale.unit_proceeds_before_costs_eur is None
+                else ctx_multiply(qty, sale.unit_proceeds_before_costs_eur)),
         )
         if classifier is not None:
             classifier(rgl)
@@ -401,6 +408,9 @@ def _rematch_from_journal(
             holding_period_start_estimated=bool(lot.holding_period_start_estimated),
             fund_type_at_sale=template.fund_type_at_sale,
             is_acquisition_estimated=bool(lot.acquisition_date_estimated),
+            total_realization_value_before_costs_eur=(
+                None if sale.unit_proceeds_before_costs_eur is None
+                else qty * sale.unit_proceeds_before_costs_eur),
         )
         if lot.cost_components is not None:
             from decimal import getcontext

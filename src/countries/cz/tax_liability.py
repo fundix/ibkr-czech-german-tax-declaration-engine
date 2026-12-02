@@ -179,9 +179,13 @@ class CzDividendSeparateBaseComparison:
     # has left, and with it everything a foreign tax credit could be claimed
     # against, so the credit here is always zero)
     separate_general_base: Decimal = ZERO
+    # The same base before rounding to hundreds (DAP ř. 40 and ř. 42).
+    separate_general_base_raw: Decimal = ZERO
     separate_general_base_tax: Decimal = ZERO
     separate_general_base_ftc: Decimal = ZERO
     separate_general_base_net_tax: Decimal = ZERO
+    # DAP ř. 60: that tax rounded up to whole crowns (§146 DŘ).
+    separate_general_tax_rounded: Decimal = ZERO
 
     # Separate scenario — the §16a base: foreign dividends + foreign interest
     separate_dividend_base: Decimal = ZERO
@@ -190,8 +194,16 @@ class CzDividendSeparateBaseComparison:
     separate_dividend_gross_tax: Decimal = ZERO
     separate_dividend_ftc: Decimal = ZERO
     separate_dividend_net_tax: Decimal = ZERO
+    # Příloha č. 4 ř. 414 (-> DAP ř. 74a): that tax rounded up to whole crowns.
+    separate_dividend_tax_rounded: Decimal = ZERO
+    # Příloha č. 4 ř. 411 and ř. 412: the income a credit is claimed for and
+    # the tax paid abroad on it, up to what the treaty allows.
+    separate_credit_income: Decimal = ZERO
+    separate_credit_paid: Decimal = ZERO
 
-    # Combined separate-scenario total tax.
+    # Combined separate-scenario total tax: DAP ř. 75 = ř. 60 + ř. 74a. Each
+    # tax is rounded up on its own line of the return, so this is the sum of
+    # two roundings, not one rounding of the sum (audit X22).
     separate_base_total_tax: Decimal = ZERO
 
     # Outcome
@@ -596,6 +608,7 @@ def _compute_separate_base(
         + result.taxable_currency_net,
     )
     gen_base = _round_hundreds_down(gen_base_raw)
+    cmp.separate_general_base_raw = gen_base_raw
     cmp.separate_general_base = gen_base
     cmp.separate_general_base_tax = _apply_brackets(
         gen_base, result.threshold, result.base_rate, result.elevated_rate
@@ -639,11 +652,27 @@ def _compute_separate_base(
     cmp.separate_dividend_net_tax = max(
         ZERO, cmp.separate_dividend_gross_tax - cmp.separate_dividend_ftc
     )
+    # Příloha č. 4 ř. 411 / ř. 412: income with a credit and the tax paid on
+    # it within the treaty (the per-item caps), item by item.
+    credited_records = [r for r in ftc_summary.records
+                        if r.actual_creditable_czk > ZERO]
+    cmp.separate_credit_income = sum(
+        (max(r.gross_income_czk, ZERO) for r in credited_records), ZERO)
+    cmp.separate_credit_paid = sum(
+        (r.actual_creditable_czk for r in credited_records), ZERO)
 
-    # --- Combined separate-scenario total (rounded up to whole CZK, §146 DŘ) ---
+    # --- Combined separate-scenario total (§146 DŘ) ---
+    # The return rounds each tax up on its own line: the general base on
+    # ř. 60, the separate base on Příloha č. 4 ř. 414 (carried to ř. 74a);
+    # ř. 75 adds the two. Rounding their sum once came out up to one crown
+    # lower than the return (audit X22).
+    cmp.separate_general_tax_rounded = cmp.separate_general_base_net_tax.to_integral_value(
+        rounding=ROUND_CEILING)
+    cmp.separate_dividend_tax_rounded = cmp.separate_dividend_net_tax.to_integral_value(
+        rounding=ROUND_CEILING)
     cmp.separate_base_total_tax = (
-        cmp.separate_general_base_net_tax + cmp.separate_dividend_net_tax
-    ).to_integral_value(rounding=ROUND_CEILING)
+        cmp.separate_general_tax_rounded + cmp.separate_dividend_tax_rounded
+    )
 
     difference = cmp.general_base_total_tax - cmp.separate_base_total_tax
     # When every crown of the variant-A base is taxed at the separate-base

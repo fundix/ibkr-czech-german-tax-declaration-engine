@@ -207,10 +207,10 @@ class CzTaxConfig:
     # cases" rate; participation rates for ≥10/25 % holdings are NOT
     # modelled). Verified 2026-07-03 against the treaty overview (KODAP) and
     # spot-checked against treaty texts; the Sb. number identifies the
-    # treaty (all čl. 10). LIMITATION: one cap per country is applied to ALL
-    # WHT of that country — interest caps differ (often 0 %); IBKR normally
-    # withholds no treaty-country interest WHT, but review manually if an
-    # interest WHT row appears.
+    # treaty (all čl. 10). Interest has caps of its own (often 0 %): tax
+    # withheld on interest is capped by ``country_interest_credit_caps`` when
+    # the state is listed there; otherwise this dividend cap still applies and
+    # the item goes to manual review (audit X26).
     country_credit_caps: Dict[str, Decimal] = field(default_factory=lambda: {
         "US": Decimal("0.15"),  # 32/1994 Sb.
         "DE": Decimal("0.15"),  # 18/1984 Sb.
@@ -251,6 +251,22 @@ class CzTaxConfig:
         # year-less table does not model. Tax withheld above 5 % is not a
         # Czech credit — it has to be reclaimed in Korea.
         "KR": Decimal("0.05"),  # 1/2020 Sb.m.s.
+    })
+
+    # Treaty caps for tax withheld on INTEREST (čl. 11), ISO-2 → max rate.
+    # Only states whose interest article has been read are listed; interest
+    # from any other state keeps the dividend cap above and is sent to manual
+    # review, because its treaty rate is often lower (audit X26, owner's
+    # choice of 2026-12-02).
+    country_interest_credit_caps: Dict[str, Decimal] = field(default_factory=lambda: {
+        # 163/1996 Sb., čl. 11 odst. 1: "Úroky mající zdroj v jednom smluvním
+        # státě a vyplácené osobě, které je rezidentem v druhém smluvním
+        # státě, budou zdaněny pouze v tomto druhém státě, pokud je tento
+        # rezident skutečným vlastníkem úroků." Ireland has no right to tax
+        # the interest, so nothing withheld there is creditable — it has to be
+        # reclaimed from the Irish Revenue. IBKR's interest on cash balances
+        # is booked with source "IE" (IBKR Ireland).
+        "IE": Decimal("0"),
     })
 
     # --- CNB cache path (anchored to project root — cwd-independent) ---

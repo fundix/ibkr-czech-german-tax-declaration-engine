@@ -368,7 +368,7 @@ def build_form_mapping(
             code="CZ_DAP_16A_SEPARATE_BASE",
             label="Varianta B – samostatný základ daně (dividendy a úroky)",
             value=q(cmp.separate_dividend_base_rounded),
-            official_line_ref="DAP – samostatný základ daně §16a (ověřit řádek dle vzoru)",
+            official_line_ref="Příloha č. 4, ř. 409 (varianta B)",
             note=(f"Sazba {cmp.separate_dividend_rate * 100:.0f} %; dividendy "
                   f"{q(cmp.dividends)} + úroky {q(cmp.interest)}, "
                   f"zaokrouhleno na celé stokoruny dolů"),
@@ -377,17 +377,20 @@ def build_form_mapping(
             code="CZ_DAP_16A_SEPARATE_DIVIDEND_TAX",
             label="Varianta B – daň ze samostatného základu po zápočtu",
             value=q(cmp.separate_dividend_net_tax),
+            official_line_ref="Příloha č. 4, ř. 410 − ř. 413 (před zaokrouhlením na ř. 414)",
             note=f"Daň {q(cmp.separate_dividend_gross_tax)} − zápočet {q(cmp.separate_dividend_ftc)}",
         ))
         sec_sep.lines.append(CzFormLine(
             code="CZ_DAP_16A_SEPARATE_GENERAL_TAX",
             label="Varianta B – daň z obecného základu (bez zahraničních dividend a úroků)",
             value=q(cmp.separate_general_base_net_tax),
+            official_line_ref="ř. 58 DAP ve variantě B (před zaokrouhlením na ř. 60)",
         ))
         sec_sep.lines.append(CzFormLine(
             code="CZ_DAP_16A_SEPARATE_TOTAL",
             label="Varianta B – celková daň (samostatný + obecný základ)",
             value=q(cmp.separate_base_total_tax),
+            official_line_ref="ř. 75 DAP ve variantě B (ř. 60 + ř. 74a)",
         ))
         sec_sep.lines.append(CzFormLine(
             code="CZ_DAP_16A_SAVING",
@@ -420,6 +423,7 @@ def build_form_mapping(
                 "místo jednoho), ne o úsporu — doporučena varianta A."
             )
         result.sections.append(sec_sep)
+        result.sections.append(_variant_b_section(cmp, q, currency))
 
     # =====================================================================
     # §38f — Zápočet zahraniční daně
@@ -466,8 +470,12 @@ def build_form_mapping(
             label="Nezapočtená daň (nad limit §38f)",
             value=q(liability.uncredited_ftc),
             official_line_ref="Příloha 3, ř. 329",
-            note="Rozdíl ř. 323 − ř. 328; lze uplatnit jako výdaj dle §24 odst. 2 "
-                 "písm. ch) v následujícím období",
+            note="Rozdíl ř. 323 − ř. 328. Jako výdaj podle § 24 odst. 2 písm. ch) "
+                 "ZDP jej lze uplatnit až v následujícím zdaňovacím období, a jen "
+                 "u příjmů, u nichž se uplatňují skutečné výdaje podle § 24 — "
+                 "v praxi § 7 nebo § 9 bez paušálu. Základ z kapitálového "
+                 "majetku (§ 8) ani z ostatních příjmů (§ 10) tento výdaj "
+                 "nesnižuje; kdo má jen příjmy z IBKR, nevyužije jej.",
         ))
         if liability.treaty_excess_ftc > ZERO:
             sec_ftc.lines.append(CzFormLine(
@@ -527,14 +535,17 @@ def build_form_mapping(
         "Threshold pro zvýšenou sazbu se vztahuje na CELKOVÝ příjem poplatníka, "
         "nikoli jen na příjmy z IBKR. Pokud máte další příjmy, práh upravte.",
         "Sazby SZDZ (country_credit_caps) jsou ověřené pro portfoliové "
-        "dividendy (12 států); na úrokové WHT se mohou vztahovat jiné "
-        "smluvní sazby — objeví-li se, ověřte ručně.",
+        "dividendy (17 států). Pro úroky platí čl. 11 smluv: ověřena je "
+        "zatím jen sazba pro Irsko (0 %, daň z úroků se nezapočítává); "
+        "daň sražená z úroků jiného státu jde k ruční kontrole.",
         "Čísla řádků odpovídají tiskopisům za zdaňovací období 2025 "
         "(DAP vzor č. 30, Příloha 2 vzor č. 21, Příloha 3 vzor č. 21) — "
         "při novém vzoru ověřte.",
         "Tento výstup NENÍ oficiální daňové přiznání. Slouží jako podklad "
         "pro ruční přepis do DAP nebo konzultaci s daňovým poradcem.",
     ])
+
+    sec_warnings.notes.extend(_section_38v_notes(items or [], currency))
 
     if liability and liability.limitation_notes:
         sec_warnings.notes.extend(liability.limitation_notes)
@@ -572,3 +583,135 @@ def build_form_mapping(
         result.limitation_notes = list(liability.limitation_notes)
 
     return result
+
+
+def _variant_b_section(cmp, q, currency: str) -> CzFormSection:
+    """The return as filed with the §16a election (audit X22).
+
+    Shown whenever the separate base was computed, recommended or not — the
+    election is the taxpayer's. The variant-A lines above stay the primary
+    ones. Rows are those of DAP vzor č. 30 and Příloha č. 4 (25 5405/P4
+    vzor č. 13): foreign §8 income leaves ř. 38 ("Příjmy zahrnuté do
+    samostatného základu daně na ř. 38 neuvádějte"), goes to ř. 401a, and
+    its credit is worked out on ř. 411–413 instead of Příloha č. 3; ř. 414 is
+    carried to ř. 74a and ř. 75 adds it to ř. 74.
+    """
+    recommended = cmp.recommended_mode == "separate"
+    sec = CzFormSection(
+        section_id="CZ_FORM_16A_VARIANT_B",
+        label=("Varianta B – vyplnění DAP a Přílohy č. 4 při volbě §16a"
+               + (" (doporučeno)" if recommended else " (jen pro srovnání)")),
+    )
+    sep_base_raw = cmp.separate_dividend_base
+    gen_raw = cmp.separate_general_base_raw
+
+    def line(code, label, value, ref, note=None):
+        sec.lines.append(CzFormLine(code=code, label=label, value=q(value),
+                                    official_line_ref=ref, note=note))
+
+    line("CZ_16A_B_DAP_38", "Dílčí základ daně §8 (bez zahraničních dividend a úroků)",
+         ZERO, "ř. 38 DAP",
+         "Zahraniční dividendy a úroky se při volbě §16a na ř. 38 neuvádějí.")
+    line("CZ_16A_B_DAP_40", "Dílčí základ daně §10", gen_raw,
+         "ř. 40 DAP (z ř. 209 Přílohy č. 2)")
+    line("CZ_16A_B_DAP_42", "Základ daně", gen_raw,
+         "ř. 42 DAP (jen příjmy z IBKR)")
+    line("CZ_16A_B_DAP_56", "Základ daně zaokrouhlený na celá sta Kč dolů",
+         cmp.separate_general_base, "ř. 56 DAP")
+    line("CZ_16A_B_DAP_57", "Daň podle § 16", cmp.separate_general_base_tax,
+         "ř. 57 DAP")
+    line("CZ_16A_B_DAP_58", "Daň podle § 16 (bez zápočtu z Přílohy č. 3)",
+         cmp.separate_general_base_net_tax, "ř. 58 DAP")
+    line("CZ_16A_B_DAP_60", "Daň celkem zaokrouhlená na celé Kč nahoru",
+         cmp.separate_general_tax_rounded, "ř. 60 DAP")
+
+    line("CZ_16A_B_P4_401A", "Příjmy podle § 8 ze zahraničí (dividendy a úroky)",
+         sep_base_raw, "Příloha č. 4, ř. 401a",
+         f"Dividendy {q(cmp.dividends)} + úroky {q(cmp.interest)}")
+    line("CZ_16A_B_P4_406", "Úhrn dílčích samostatných základů (ř. 401 + ř. 401a)",
+         sep_base_raw, "Příloha č. 4, ř. 406")
+    line("CZ_16A_B_P4_409", "Součet dílčích základů zaokrouhlený na celá sta Kč dolů",
+         cmp.separate_dividend_base_rounded, "Příloha č. 4, ř. 409")
+    line("CZ_16A_B_P4_410", f"Daň se sazbou {cmp.separate_dividend_rate * 100:.0f} %",
+         cmp.separate_dividend_gross_tax, "Příloha č. 4, ř. 410")
+    line("CZ_16A_B_P4_411", "Úhrn příjmů, u nichž se uplatní zápočet",
+         cmp.separate_credit_income, "Příloha č. 4, ř. 411")
+    line("CZ_16A_B_P4_412", "Daň zaplacená v zahraničí (max. dle smlouvy)",
+         cmp.separate_credit_paid, "Příloha č. 4, ř. 412")
+
+    # The form caps the credit at 15 % of ř. 411 in one sum. The engine caps
+    # it state by state with the base as it stands as the divisor (owner's
+    # choice for audit W26, 2026-11-27), which can credit a few crowns less.
+    # Shown as computed; the difference is put to the reader, not resolved.
+    form_cap = min(cmp.separate_credit_paid,
+                   (cmp.separate_credit_income * cmp.separate_dividend_rate).quantize(TWO))
+    note_413 = None
+    if q(form_cap) != q(cmp.separate_dividend_ftc):
+        note_413 = (
+            f"Podle textu ř. 413 (ř. 412, nejvýše 15 % z ř. 411) by zápočet "
+            f"činil {q(form_cap)} {currency}. Výpočet omezuje zápočet za každý "
+            f"stát zvlášť poměrem k nezaokrouhlenému základu (§38f odst. 1 a 8, "
+            f"rozhodnutí z 27. 11. 2026, audit W26), proto vychází jinak. "
+            f"Rozdíl ověřte s poradcem."
+        )
+    line("CZ_16A_B_P4_413", "Daň uznaná k zápočtu", cmp.separate_dividend_ftc,
+         "Příloha č. 4, ř. 413", note_413)
+    line("CZ_16A_B_P4_414", "Daň ze samostatného základu (zaokrouhleno na Kč nahoru)",
+         cmp.separate_dividend_tax_rounded, "Příloha č. 4, ř. 414 → ř. 74a DAP")
+    line("CZ_16A_B_DAP_74A", "Daň ze samostatného základu daně podle § 16a",
+         cmp.separate_dividend_tax_rounded, "ř. 74a DAP (z ř. 414 Přílohy č. 4)")
+    line("CZ_16A_B_DAP_75", "Daň celkem", cmp.separate_base_total_tax,
+         "ř. 75 DAP (ř. 74 + ř. 74a)",
+         "Ř. 74 zde rovná ř. 60 — slevy na dani (ř. 62–73) nejsou započteny.")
+
+    sec.notes.extend([
+        "Při volbě §16a se zápočet daně zaplacené v zahraničí z těchto příjmů "
+        "počítá v Příloze č. 4 (ř. 411–413); Příloha č. 3 se pro dividendy a "
+        "úroky z IBKR nepodává a ř. 58 nepřebírá částku z ř. 330.",
+        "Řádky DAP obsahují jen příjmy z IBKR. Jiné příjmy (§6, §7, §9), "
+        "nezdanitelné části základu (ř. 46–54) a slevy na dani doplňte; změní "
+        "pak i ř. 56–60 a ř. 74.",
+    ])
+    return sec
+
+
+# §38v odst. 1 ZDP: an exempt income above this amount is to be notified.
+_SECTION_38V_THRESHOLD = Decimal("5000000")
+
+
+def _section_38v_notes(items: List[CzTaxItem], currency: str) -> List[str]:
+    """Exempt sales whose income exceeds 5 000 000 CZK (audit V21).
+
+    §38v odst. 1 ZDP: a taxpayer who "obdrží příjem, který je od daně ...
+    osvobozen a je vyšší než 5000000 Kč" has to notify the tax office by the
+    filing deadline (odst. 2: amount, description, date). The statute speaks
+    of one income; the lots of one sale are counted together, so a sale is
+    taken as one security sold on one day. The income is the proceeds before
+    the costs of the sale where known, else the net proceeds.
+    """
+    if currency.upper() != "CZK":
+        return []
+    sales: Dict[tuple, Decimal] = {}
+    labels: Dict[tuple, str] = {}
+    for it in items:
+        if not it.is_exempt:
+            continue
+        amount = (it.proceeds_before_costs_czk
+                  if it.proceeds_before_costs_czk is not None else it.proceeds_czk)
+        if amount is None or amount <= ZERO:
+            continue
+        key = (it.asset_id or it.asset_symbol or it.source_event_id, it.event_date)
+        sales[key] = sales.get(key, ZERO) + amount
+        labels[key] = f"{it.asset_symbol or it.asset_isin or 'titul'} {it.event_date}"
+    over = [(labels[k], v) for k, v in sales.items() if v > _SECTION_38V_THRESHOLD]
+    if not over:
+        return []
+    listed = "; ".join(f"{label}: {amount:,.2f} Kč".replace(",", " ")
+                       for label, amount in sorted(over))
+    return [
+        "§ 38v ZDP: osvobozený příjem vyšší než 5 000 000 Kč je nutné oznámit "
+        "správci daně do konce lhůty pro podání přiznání (výše příjmu, popis "
+        f"okolností, datum). Nad tuto hranici: {listed}. Za jeden příjem se "
+        "zde bere prodej jednoho titulu v jednom dni (součet lotů, příjem před "
+        "náklady prodeje) — ověřte s poradcem."
+    ]

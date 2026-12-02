@@ -19,7 +19,12 @@ from decimal import Decimal
 from typing import Dict, List, Optional, Tuple
 
 from src.countries.base import TaxResult
-from src.countries.cz.fx_mode_compare import INCOMPLETE_VERDICT_CS, is_incomplete
+from src.countries.cz.fx_mode_compare import (
+    INCOMPLETE_VERDICT_CS,
+    is_incomplete,
+    recommended_final_tax,
+    uses_separate_base,
+)
 from src.engine.pairing import PairingMethod
 
 _LIABILITY_SECTION = "cz_tax_liability"
@@ -51,8 +56,14 @@ class CzPairingComparison:
         return self.grid.get((fx_mode, method.value))
 
     def final_tax_for(self, fx_mode: str, method: PairingMethod) -> Optional[Decimal]:
+        """General-base tax after the credit (variant A)."""
         result = self.result_for(fx_mode, method)
         return _final_tax(result) if result is not None else None
+
+    def recommended_tax_for(self, fx_mode: str, method: PairingMethod) -> Optional[Decimal]:
+        """Tax the cell recommends paying: with its §16a separate base when
+        that is recommended, else the general-base tax (audit V18)."""
+        return recommended_final_tax(self.result_for(fx_mode, method))
 
     @property
     def incomplete(self) -> bool:
@@ -60,8 +71,9 @@ class CzPairingComparison:
 
     @property
     def best_cell(self) -> Optional[CellKey]:
-        """(fx_mode, method_value) with the lowest final tax; None if no figure,
-        or if amounts are missing from the tax of any cell (audit V06)."""
+        """(fx_mode, method_value) with the lowest recommended tax (the §16a
+        separate base counts where it is recommended, audit V18); None if no
+        figure, or if amounts are missing from the tax of any cell (V06)."""
         if self.incomplete:
             return None
         best: Optional[CellKey] = None
@@ -69,7 +81,7 @@ class CzPairingComparison:
         # Deterministic tie-break: prefer the declared fx/method display order.
         for method in self.pairing_methods:
             for fx in self.fx_modes:
-                tax = self.final_tax_for(fx, method)
+                tax = self.recommended_tax_for(fx, method)
                 if tax is None:
                     continue
                 if best_tax is None or tax < best_tax:
@@ -85,7 +97,7 @@ class CzPairingComparison:
         """FIFO under the first FX mode — the 'do nothing' reference."""
         if not self.fx_modes:
             return None
-        return self.final_tax_for(self.fx_modes[0], PairingMethod.FIFO)
+        return self.recommended_tax_for(self.fx_modes[0], PairingMethod.FIFO)
 
     def render_lines(self) -> List[str]:
         lines = ["=== Porovnání párovacích metod × kurz (§10 ZDP) ==="]
@@ -97,9 +109,15 @@ class CzPairingComparison:
         for method in self.pairing_methods:
             row = f"{method.label_cs:<22}"
             for fx in self.fx_modes:
-                tax = self.final_tax_for(fx, method)
-                row += f"{(f'{tax:,.2f}' if tax is not None else 'n/a'):>16}"
+                tax = self.recommended_tax_for(fx, method)
+                text = f"{tax:,.2f}" if tax is not None else "n/a"
+                if uses_separate_base(self.result_for(fx, method)):
+                    text += "*"
+                row += f"{text:>16}"
             lines.append(row)
+        if any(uses_separate_base(result) for result in self.grid.values()):
+            lines.append("* daň se samostatným základem §16a pro zahraniční příjmy §8 "
+                         "(vychází levněji než v obecném základu)")
 
         cell = self.best_cell
         if self.incomplete:
@@ -107,10 +125,12 @@ class CzPairingComparison:
         elif cell is not None:
             fx, method_value = cell
             method = PairingMethod(method_value)
-            best_tax = self.final_tax_for(fx, method)
+            best_tax = self.recommended_tax_for(fx, method)
             baseline = self._baseline_tax()
+            with_16a = (" se samostatným základem §16a"
+                        if uses_separate_base(self.grid.get(cell)) else "")
             verdict = (
-                f"Nejvýhodnější: {method.label_cs} @ {_FX_LABELS.get(fx, fx)} "
+                f"Nejvýhodnější: {method.label_cs} @ {_FX_LABELS.get(fx, fx)}{with_16a} "
                 f"(výsledná daň {best_tax:,.2f} CZK"
             )
             if baseline is not None and best_tax is not None and baseline > best_tax:

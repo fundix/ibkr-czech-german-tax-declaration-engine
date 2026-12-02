@@ -67,6 +67,9 @@ class SaleDemand:
     unit_proceeds_eur: Decimal
     originating_event_id: object
     order_key: Optional[int] = None
+    # Per unit, before the costs of the sale (CZ annual limit, audit V15).
+    # Carried through to the re-matched realisations; the solver ignores it.
+    unit_proceeds_before_costs_eur: Optional[Decimal] = None
 
 
 @dataclass
