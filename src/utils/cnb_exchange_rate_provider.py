@@ -42,7 +42,11 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from src.utils.exchange_rate_provider import ExchangeRateProvider
+from src.utils.exchange_rate_provider import (
+    ExchangeRateProvider,
+    RateFetchError,
+    has_no_fixing,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -150,6 +154,10 @@ class CNBExchangeRateProvider(ExchangeRateProvider):
         self._pending_sheets: Dict[str, Dict[str, Decimal]] = {}
         # Days ČNB did not answer for, and when (time.monotonic()).
         self._failed_fetches: Dict[str, float] = {}
+        # Of those, the days whose request failed (RateFetchError), as
+        # opposed to an answer with no sheet: nothing is known about them,
+        # so an earlier day's rate must not stand in for theirs (X06).
+        self._unreachable_days: Set[str] = set()
         # Dates whose rate was served from an entry that could NOT be
         # re-checked (ČNB unreachable or its answer undated). The caller
         # decides what a result resting on them is worth.
@@ -207,8 +215,11 @@ class CNBExchangeRateProvider(ExchangeRateProvider):
         """
         Fetch **all** currency rates published by ČNB for *query_date*.
 
-        Returns a dict ``{currency_code: rate_as_foreign_per_czk}`` or
-        ``None`` on failure.
+        Returns a dict ``{currency_code: rate_as_foreign_per_czk}``. Raises
+        ``RateFetchError`` when ČNB could not be asked or its answer could not
+        be read: ČNB answers every date with a sheet, so either says nothing
+        about the day (audit X06). An override returning ``None`` means "no
+        sheet for this day", and the lookup falls back as before.
 
         The ČNB text format looks like::
 
@@ -232,9 +243,12 @@ class CNBExchangeRateProvider(ExchangeRateProvider):
             text = resp.text
         except requests.exceptions.RequestException as exc:
             logger.error(f"CNB request failed for {date_str}: {exc}")
-            return None
+            raise RateFetchError(f"ČNB could not be asked for {date_str}") from None
 
-        return self._parse_cnb_text(text, query_date)
+        sheet = self._parse_cnb_text(text, query_date)
+        if sheet is None:
+            raise RateFetchError(f"ČNB sent an unreadable answer for {date_str}")
+        return sheet
 
     @staticmethod
     def _parse_cnb_text(
@@ -370,7 +384,10 @@ class CNBExchangeRateProvider(ExchangeRateProvider):
         if self._recheck_suspended or date_str in self._recheck_skipped:
             return
 
-        fetched = self._fetch_rates_for_date(entry_date)
+        try:
+            fetched = self._fetch_rates_for_date(entry_date)
+        except RateFetchError:
+            fetched = None
         if not fetched:
             self._recheck_suspended = True
             logger.warning(
@@ -433,6 +450,41 @@ class CNBExchangeRateProvider(ExchangeRateProvider):
         return (failed_at is not None
                 and time.monotonic() - failed_at < self.FAILED_FETCH_RETRY_S)
 
+    @staticmethod
+    def _rate_date(sheet_date, search_date: datetime.date) -> datetime.date:
+        """The day a rate belongs to: the date of its sheet (audit V07).
+
+        ČNB answers a weekend or a holiday with the last sheet before it, so
+        the rate filed under such a day is that earlier day's rate, and the
+        audit trail must say so. *sheet_date* is the stamp of the sheet (a
+        date, its ISO text, or None); without a usable one, or with a stamp
+        later than the day (nothing to trust), the day itself is returned.
+        """
+        if isinstance(sheet_date, str):
+            try:
+                sheet_date = datetime.date.fromisoformat(sheet_date)
+            except ValueError:
+                sheet_date = None
+        if isinstance(sheet_date, datetime.date) and sheet_date < search_date:
+            return sheet_date
+        return search_date
+
+    def _no_rate_for_unanswered_day(self, effective_code: str, target_date_str: str,
+                                    search_date_str: str) -> None:
+        """Give up on a lookup that reached a working day ČNB did not answer for.
+
+        That day may have a sheet of its own, so the sheet of a day before it
+        is not its rate (audit X06): the conversion fails visibly — a run then
+        counts a missing amount and is not reused — instead of carrying the
+        day before's rate as if it were an ordinary weekend fallback.
+        """
+        logger.error(
+            f"No CNB rate for {effective_code} on {target_date_str}: ČNB could "
+            f"not be asked about {search_date_str}, so an earlier day's rate is "
+            "not used. Recompute when ČNB is reachable."
+        )
+        return None
+
     def get_rate_info(
         self, date_of_conversion: datetime.date, currency_code: str
     ) -> Optional[Tuple[Decimal, datetime.date]]:
@@ -477,9 +529,10 @@ class CNBExchangeRateProvider(ExchangeRateProvider):
                             f"CNB cache hit: {effective_code} on {search_date_str} "
                             f"(fallback {i}d for {target_date_str}) = {rate}"
                         )
-                        if SHEET_KEY not in self.rates_cache[search_date_str]:
+                        entry = self.rates_cache[search_date_str]
+                        if SHEET_KEY not in entry:
                             self.unverified_dates_used.add(search_date_str)
-                        return (rate, search_date)
+                        return (rate, self._rate_date(entry.get(SHEET_KEY), search_date))
                     except InvalidOperation:
                         logger.error(
                             f"Invalid cached rate '{cached}' for "
@@ -506,8 +559,27 @@ class CNBExchangeRateProvider(ExchangeRateProvider):
                 if self._recently_failed(search_date_str):
                     # ČNB did not answer for this day a moment ago: asking again
                     # for every conversion made a page take minutes (E03).
+                    if cache_modified:
+                        self._save_cache()
+                    if (search_date_str in self._unreachable_days
+                            and not has_no_fixing(search_date)):
+                        return self._no_rate_for_unanswered_day(
+                            effective_code, target_date_str, search_date_str)
                     continue
-                fetched = self._fetch_rates_for_date(search_date)
+                try:
+                    fetched = self._fetch_rates_for_date(search_date)
+                except RateFetchError as exc:
+                    # Not "no sheet": nothing is known about this day (X06).
+                    logger.debug(f"{exc} — not stored; asked again later.")
+                    self._failed_fetches[search_date_str] = time.monotonic()
+                    self._unreachable_days.add(search_date_str)
+                    if cache_modified:
+                        self._save_cache()
+                    if has_no_fixing(search_date):
+                        continue   # a weekend has no sheet of its own anyway
+                    return self._no_rate_for_unanswered_day(
+                        effective_code, target_date_str, search_date_str)
+                self._unreachable_days.discard(search_date_str)
                 fetch_failed = not fetched
 
             if fetched and self._awaits_its_own_sheet(
@@ -541,20 +613,24 @@ class CNBExchangeRateProvider(ExchangeRateProvider):
                 if effective_code in fetched:
                     if cache_modified:
                         self._save_cache()
+                    rate_date = self._rate_date(
+                        getattr(fetched, "sheet_date", None), search_date)
                     logger.info(
                         f"CNB rate for {effective_code} on {search_date_str} "
-                        f"(fallback {i}d for {target_date_str}): {fetched[effective_code]}"
+                        f"(sheet of {rate_date.isoformat()}, fallback {i}d for "
+                        f"{target_date_str}): {fetched[effective_code]}"
                     )
-                    return (fetched[effective_code], search_date)
+                    return (fetched[effective_code], rate_date)
                 else:
                     # ČNB published rates but not for this currency
                     if self.rates_cache[search_date_str].get(effective_code) is not None:
                         self.rates_cache[search_date_str][effective_code] = None
                         cache_modified = True
             elif fetch_failed:
-                # Nothing came back. Remembered in this instance only, and
-                # only for a while: a stored "no rate" would outlive an outage,
-                # and a long-running web app must see ČNB come back.
+                # An override answered "no sheet for this day" (the real
+                # fetch raises RateFetchError instead, handled above).
+                # Remembered in this instance only, and only for a while: a
+                # stored "no rate" would outlive the reason for it.
                 self._failed_fetches[search_date_str] = time.monotonic()
 
             if cache_modified:
@@ -578,7 +654,12 @@ class CNBExchangeRateProvider(ExchangeRateProvider):
         while current <= end_date:
             date_str = current.strftime("%Y-%m-%d")
             if date_str not in self.rates_cache:
-                fetched = self._fetch_rates_for_date(current)
+                try:
+                    fetched = self._fetch_rates_for_date(current)
+                except RateFetchError as exc:
+                    # Left for get_rate_info to ask again; nothing is stored.
+                    logger.warning(f"{exc} — prefetch skipped that day.")
+                    fetched = None
                 if fetched and self._awaits_its_own_sheet(
                         current, getattr(fetched, "sheet_date", None)):
                     # Not this day's sheet yet — see get_rate_info.

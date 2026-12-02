@@ -306,7 +306,9 @@ class TestCnbSheetIsCachedOnlyUnderItsOwnDay:
         first = provider.get_rate_info(SUN, "USD")
         second = provider.get_rate_info(SUN, "USD")
 
-        assert first == second == (USD_PREV_FRI, SUN)
+        # The rate is Friday's and is dated so (audit V07), on the first
+        # lookup and on the cached one.
+        assert first == second == (USD_PREV_FRI, PREV_FRI)
         assert provider.fetch_log == [SUN]
 
     def test_a_sheet_with_an_unreadable_header_is_not_cached_for_today(
