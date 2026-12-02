@@ -30,13 +30,15 @@
   {% endif %}
 
   {% set pending = meta.summary.get(mode, {}).get("pending_review_count", 0) if mode else 0 %}
+  {# A section-level block (year-end positions, missing amounts, …) counts no item (W19). #}
+  {% set blocked = meta.summary.get(mode, {}).get("do_not_file") if mode else False %}
   <nav class="subnav">
     <a class="{{ 'active' if page == 'results' }}" href="/results/{{ meta.run_id }}?mode={{ mode }}">Souhrn</a>
     <a class="{{ 'active' if page == 'items' }}" href="/results/{{ meta.run_id }}/items?mode={{ mode }}">Položky</a>
     <a class="{{ 'active' if page == 'disposals' }}" href="/results/{{ meta.run_id }}/disposals?mode={{ mode }}">Prodeje</a>
     <a class="{{ 'active' if page == 'form' }}" href="/results/{{ meta.run_id }}/form?mode={{ mode }}">Řádky DAP</a>
     <a class="{{ 'active' if page == 'review' }}" href="/results/{{ meta.run_id }}/review?mode={{ mode }}">
-      Ke kontrole{% if pending %} <span class="badge warn">{{ pending }}</span>{% endif %}
+      Ke kontrole{% if pending %} <span class="badge warn">{{ pending }}</span>{% endif %}{% if blocked %} <span class="badge warn">nepodávat</span>{% endif %}
     </a>
     <a class="{{ 'active' if page == 'portfolio' }}" href="/results/{{ meta.run_id }}/portfolio?mode={{ mode }}">Portfolio</a>
     <a class="{{ 'active' if page == 'dividends' }}" href="/results/{{ meta.run_id }}/dividends?mode={{ mode }}">Dividendy</a>

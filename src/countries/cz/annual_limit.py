@@ -111,11 +111,30 @@ def evaluate_annual_limit(
     # the annual total unknowable: their proceeds are absent from the sum,
     # so granting the "≤ threshold" exemption to the remaining items could
     # exempt a year that is actually over the limit.
-    fx_failed_disposals = [
-        it for it in items
-        if it.item_type in _ANNUAL_LIMIT_ELIGIBLE_TYPES
-        and it.proceeds_czk is None
-    ]
+    fx_failed_disposals = missing_proceeds_disposals(items)
+
+    # A sale whose category may not be a security stays pending on its own
+    # review (audit V14): the limit applies to securities only, so it is not
+    # exempted here, and its review note is extended rather than replaced.
+    # Its proceeds still count toward the total above — while the category
+    # is open it may be a security, and leaving them out could exempt the
+    # other sales on a total that is too low.
+    limit_ref = config.paragraph_4_citation("annual_limit", tax_year)
+    for it in items:
+        if _awaits_category_review(it):
+            relation = "≤" if total_proceeds <= threshold else ">"
+            unknown = (
+                f"; {len(fx_failed_disposals)} disposal(s) have no CZK proceeds"
+                if fx_failed_disposals else ""
+            )
+            note = it.tax_review_note or ""
+            it.tax_review_note = (
+                f"{note + '; ' if note else ''}"
+                f"Annual limit ({limit_ref}) not applied to this item: its "
+                f"category is unconfirmed. Total disposal proceeds "
+                f"{total_proceeds} CZK (this item included) {relation} "
+                f"{threshold} CZK{unknown}."
+            )
 
     if not eligible:
         # Nothing left for this title to exempt (e.g. every disposal already
@@ -126,6 +145,14 @@ def evaluate_annual_limit(
     if total_proceeds <= threshold and fx_failed_disposals:
         # Total is under the threshold but incomplete — do NOT exempt.
         for it in eligible:
+            # Pending for this reason alone when the time test had already
+            # settled the item as taxable: the netting then counts its loss
+            # like its gain (the "over the limit" outcome) instead of
+            # dropping it (audit X02). An item already pending on its time
+            # test keeps that treatment.
+            it.annual_limit_undeterminable = (
+                it.tax_review_status is CzTaxReviewStatus.RESOLVED
+            )
             it.tax_review_status = CzTaxReviewStatus.PENDING_MANUAL_REVIEW
             note = it.tax_review_note or ""
             it.tax_review_note = (
@@ -244,13 +271,21 @@ def _counts_toward_limit(it: CzTaxItem) -> bool:
     )
 
 
-def _can_be_exempted(it: CzTaxItem) -> bool:
-    """Can the limit still change this item's outcome?
+def missing_proceeds_disposals(items: List[CzTaxItem]) -> List[CzTaxItem]:
+    """Security disposals of the year without CZK proceeds.
 
-    Only disposals that are currently taxable: an item already exempt via
-    the time test needs no second title, and one without CZK proceeds
-    cannot participate in a CZK-denominated test.
+    Any of them makes the annual total unknowable, so the limit can be
+    neither granted nor reported as applying (audit X02).
     """
+    return [
+        it for it in items
+        if it.item_type in _ANNUAL_LIMIT_ELIGIBLE_TYPES
+        and it.proceeds_czk is None
+    ]
+
+
+def _is_open_disposal(it: CzTaxItem) -> bool:
+    """A currently taxable disposal with CZK proceeds."""
     return (
         it.item_type in _ANNUAL_LIMIT_ELIGIBLE_TYPES
         and it.is_taxable
@@ -258,3 +293,20 @@ def _can_be_exempted(it: CzTaxItem) -> bool:
         and not it.is_exempt
         and it.proceeds_czk is not None
     )
+
+
+def _awaits_category_review(it: CzTaxItem) -> bool:
+    """A taxable disposal whose category may not be a security (V14)."""
+    return _is_open_disposal(it) and it.category_needs_review
+
+
+def _can_be_exempted(it: CzTaxItem) -> bool:
+    """Can the limit still change this item's outcome?
+
+    Only disposals that are currently taxable: an item already exempt via
+    the time test needs no second title, and one without CZK proceeds
+    cannot participate in a CZK-denominated test. A disposal whose category
+    may not be a security is left to its manual review (audit V14) — the
+    limit exempts securities only.
+    """
+    return _is_open_disposal(it) and not it.category_needs_review

@@ -49,7 +49,7 @@ Planned next steps live in [docs/future-work.md](docs/future-work.md).
 
 ### Czech Republic (CZ)
 - §8 ZDP (dividends, interest) + §10 ZDP (securities, options)
-- Holding-period time test (§4/1/w ZDP, 3-year rule)
+- Holding-period time test (§4/1/u ZDP, 3-year rule)
 - Annual exempt limit (CZK 100k, 2025+ amendment)
 - §10 loss offsetting
 - Foreign tax credit (§38f ZDP, per-item treaty caps, per-state §38f/8 cap + proportional finalization)
@@ -149,7 +149,7 @@ the API** (no manual export):
 
 - **Lot-level positions**: enable the *Lot* level of detail in the
   positions Flex query — the snapshot then carries each lot's real
-  acquisition date (`OpenDateTime`), so the §4/1/w time test works even
+  acquisition date (`OpenDateTime`), so the §4/1/u time test works even
   for positions bought years before your trade history starts (the SOY
   seeding uses real dates instead of an estimated 31 Dec lot).
 - **First trading year**: fill in "První rok obchodování" in the Flex

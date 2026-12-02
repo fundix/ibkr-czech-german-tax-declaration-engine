@@ -469,7 +469,15 @@ _ACCOUNT_COLUMNS = ("ClientAccountID", "AccountId", "AccountAlias")
 #     rows of a type nothing handles and a ticker merged across two
 #     identities reach a review section; FUT/FOP/WAR are no longer stocks; an
 #     empty TradeMoney/Proceeds cell is not a zero gross.
-_FINGERPRINT_VERSION = "v14"
+# v15: checks and blocks around §10 (audit 2026-11, group F1). The 100k
+#     limit no longer exempts a sale whose category is unconfirmed; when a
+#     disposal has no CZK proceeds the items left pending on the limit net
+#     their losses too, and the limit is not reported as applied;
+#     combined_net_taxable adds the floored kinds; the "Osvobozeno" sums are
+#     signed; a year-end positions mismatch (and any other "DO NOT FILE"
+#     section) is counted in the JSON warnings, the run summary and the form
+#     warnings. Same statements, different figures in those cases.
+_FINGERPRINT_VERSION = "v15"
 
 
 def _code_fingerprint(root: Path) -> str:
@@ -1456,14 +1464,21 @@ class RunService:
 
             exported = load_json(run_dir / f"result.{mode}.json")
             liability = exported["sections"].get("cz_tax_liability", {}).get("line_items", {})
+            warnings = exported.get("warnings", {})
             summary[mode] = {
                 "combined_base_czk": liability.get("combined_taxable_base_czk"),
                 "final_tax_czk": liability.get("final_czech_tax_after_credit_czk"),
-                "pending_review_count": exported.get("warnings", {}).get("pending_review_count", 0),
+                "pending_review_count": warnings.get("pending_review_count", 0),
             }
             missing = _missing_amount_count(exported)
             if missing:
                 summary[mode]["missing_amount_count"] = missing
+            # Section-level blocks that the item count above never saw
+            # (audit W19): the year card and the review tab read these.
+            if warnings.get("eoy_mismatch_count"):
+                summary[mode]["eoy_mismatch_count"] = warnings["eoy_mismatch_count"]
+            if warnings.get("do_not_file"):
+                summary[mode]["do_not_file"] = True
 
         if pairing == PairingMethod.OPTIMAL:
             # Which lots each sale consumed. Stored with the run, copied into
@@ -1563,6 +1578,18 @@ class RunService:
                 f"v tomto režimu je podhodnocená, výsledek v něm NEPODÁVAT. "
                 f"Přepočítejte po nápravě; do té doby se tento výsledek znovu "
                 f"nepoužije."
+            )
+        eoy_mismatches = max(
+            (s.get("eoy_mismatch_count", 0) for s in summary.values()), default=0)
+        if eoy_mismatches:
+            # On every page of the run and in the MCP run_notes, not only on
+            # the review page (audit W19). Both FX modes come from the same
+            # ledger, so the count is one figure.
+            meta["notes"].append(
+                f"Pozice ke konci roku nesouhlasí s výpisem brokera (počet "
+                f"titulů: {eoy_mismatches}) — v knize chybí, přebývá nebo je "
+                f"špatně spárovaný obchod, takže žádnému zisku z ní nelze "
+                f"věřit. Výsledek NEPODÁVAT; podrobnosti v kontrole výsledku."
             )
         dump_json(meta, run_dir / "meta.json")
         logger.info(f"Run {run_id} finished in {meta['duration_s']} s.")

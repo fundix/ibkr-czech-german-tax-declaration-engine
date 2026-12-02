@@ -190,6 +190,13 @@ class CzTaxItem:
     # --- Annual exempt limit fields (set by annual_limit evaluator) ---
     qualifies_for_annual_limit: bool = False   # eligible for the 100k test
     exempt_due_to_annual_limit: bool = False    # actually exempted by it
+    # Pending ONLY because the limit could not be decided (a disposal of the
+    # year has no CZK proceeds, known proceeds are under the threshold). The
+    # time test already found the item taxable, so the netting treats it as
+    # the "over the limit" outcome — its loss counts like its gain — instead
+    # of dropping the loss like that of an item whose time test is open
+    # (audit X02).
+    annual_limit_undeterminable: bool = False
 
     # --- FX conversion status ---
     # Set by the item builder when an FX converter IS configured but the

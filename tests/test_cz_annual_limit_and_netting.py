@@ -360,7 +360,8 @@ class TestExemptLossNoReduction:
         netting = compute_loss_offsetting(items, has_fx=True)
         assert netting.securities.taxable_losses == Decimal("0")
         assert netting.securities.taxable_gains == Decimal("50000")
-        assert netting.securities.exempt_time_test_total == Decimal("20000")
+        # Signed: the net result of the exempt sales (audit 2026-11 V17).
+        assert netting.securities.exempt_time_test_total == Decimal("-20000")
 
 
 # =========================================================================
