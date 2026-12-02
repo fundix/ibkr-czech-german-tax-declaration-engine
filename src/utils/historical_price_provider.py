@@ -186,11 +186,15 @@ class HistoricalPriceProvider:
         overrides_path: Optional[Path] = None,
         cache_file_path: Optional[Path] = None,
         max_lookback_days: int = HISTORY_MAX_LOOKBACK_DAYS,
+        today: Optional[Callable[[], datetime.date]] = None,
     ):
         self._fetcher = fetcher or yahoo_fetch_closes
         self._overrides_path = Path(overrides_path or SYMBOL_MAP_PATH)
         self._cache_path = cache_file_path or HISTORY_CACHE_PATH
         self._max_lookback = max_lookback_days
+        # Today's date in UTC — see _last_closed_day. Injected by tests.
+        self._today = today or (
+            lambda: datetime.datetime.now(datetime.timezone.utc).date())
         # {yahoo symbol: {"currency": str, "closes": {"YYYY-MM-DD": str | None}}}
         self._cache: Dict[str, Dict[str, Any]] = {}
         self._load_cache()
@@ -237,6 +241,16 @@ class HistoricalPriceProvider:
         """
         yahoo_symbol = map_symbol(ibkr_symbol, currency, self._overrides())
         if not yahoo_symbol:
+            return None
+
+        if on_date > self._last_closed_day():
+            # The session of the valuation date is not over, so its close does
+            # not exist yet. Nothing is fetched or stored: neither the live
+            # price nor "did not trade" may stand for that close (audit X09).
+            logger.warning(
+                f"No closing price for {ibkr_symbol} ({yahoo_symbol}) on {on_date} "
+                "yet: that session may not have closed. Recompute after it has."
+            )
             return None
 
         window_start = on_date - datetime.timedelta(days=self._max_lookback)
@@ -291,13 +305,30 @@ class HistoricalPriceProvider:
             day -= datetime.timedelta(days=1)
         return None
 
+    def _last_closed_day(self) -> datetime.date:
+        """The newest day whose session is over on every venue.
+
+        A trading day ends, wherever the venue is (New York closes at 21:00
+        UTC at the latest), before that day ends in UTC — so every day before
+        today in UTC is closed. Today is not: its bar holds the live price,
+        or is missing, and either would be stored for good (audit X09).
+        """
+        return self._today() - datetime.timedelta(days=1)
+
     def _fill(
         self,
         yahoo_symbol: str,
         start: datetime.date,
         end: datetime.date,
     ) -> None:
-        """Fetch the window once and record every day in it, traded or not."""
+        """Fetch the window once and record every day in it, traded or not.
+
+        Only days whose session is over are fetched and recorded: a day still
+        open is left absent, so a later lookup asks for it again.
+        """
+        end = min(end, self._last_closed_day())
+        if end < start:
+            return
         fetched = self._fetcher(yahoo_symbol, start, end)
         if fetched is None:
             return

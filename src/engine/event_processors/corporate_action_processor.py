@@ -231,7 +231,8 @@ class MergerStockProcessor(EventProcessor):
                 f"Stock-for-stock merger '{key}' is a taxable disposal and needs "
                 f"the closing price of {new_symbol} on {event.event_date}, but no "
                 "price is available for that date nor in the 30 days before it. "
-                "Supply it manually or add a symbol override in "
+                "If that session has not closed yet, recompute after it has; "
+                "otherwise supply the price manually or add a symbol override in "
                 "data/webapp/symbol_map.json."
             )
 

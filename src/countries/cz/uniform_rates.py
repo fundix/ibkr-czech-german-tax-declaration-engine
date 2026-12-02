@@ -34,6 +34,7 @@ import logging
 from decimal import Decimal
 from typing import Dict, Optional, Set, Tuple
 
+from src.utils.cnb_exchange_rate_provider import DEFAULT_CNB_CURRENCY_CODE_MAPPING
 from src.utils.exchange_rate_provider import ExchangeRateProvider
 
 logger = logging.getLogger(__name__)
@@ -139,6 +140,9 @@ class CzUniformRateProvider(ExchangeRateProvider):
         }
         for year, table in (rates_overrides or {}).items():
             merged.setdefault(year, {}).update(table)
+        # The same aliases as the daily ČNB mode: IBKR's offshore yuan (CNH)
+        # takes the CNY rate, which is the one the pokyn publishes (X10).
+        self._currency_code_mapping: Dict[str, str] = dict(DEFAULT_CNB_CURRENCY_CODE_MAPPING)
         # Normalize to CZK per 1 unit of foreign currency
         self._czk_per_unit: Dict[Tuple[int, str], Decimal] = {}
         for year, table in merged.items():
@@ -153,6 +157,7 @@ class CzUniformRateProvider(ExchangeRateProvider):
         ccy = currency_code.upper()
         if ccy == "CZK":
             return Decimal("1")
+        ccy = self._currency_code_mapping.get(ccy, ccy)
         czk_per_unit = self._czk_per_unit.get((date_of_conversion.year, ccy))
         if czk_per_unit is None or czk_per_unit == Decimal(0):
             logger.warning(
@@ -178,7 +183,7 @@ class CzUniformRateProvider(ExchangeRateProvider):
         pass
 
     def get_currency_code_mapping(self) -> Dict[str, str]:
-        return {}
+        return dict(self._currency_code_mapping)
 
     def get_max_fallback_days(self) -> int:
         return 0

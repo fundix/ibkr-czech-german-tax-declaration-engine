@@ -3,7 +3,8 @@ import datetime
 import json
 import logging
 import os
-from decimal import Decimal
+import time
+from decimal import Decimal, InvalidOperation
 from typing import Dict, Optional, Tuple, Set # Added Set for prefetch_rates type hint
 
 import requests
@@ -17,6 +18,31 @@ DEFAULT_REQUEST_TIMEOUT_SECONDS = 15
 DEFAULT_CURRENCY_CODE_MAPPING: Dict[str, str] = {
     "CNH": "CNY",
 }
+
+
+class RateFetchError(Exception):
+    """The rate source could not be asked, or its answer could not be read.
+
+    Not the same as a day without a rate (a weekend, a holiday), which the
+    source itself says and a provider may remember for good. A failed request
+    says nothing about the day: a provider must neither store it as "no rate"
+    nor walk past it to an earlier day's rate (audit 2026-11 X06, X08).
+    """
+
+
+def has_no_fixing(day: datetime.date) -> bool:
+    """True for a Saturday or a Sunday, when neither ČNB nor the ECB fixes rates.
+
+    The last rate before such a day is its rate whether or not the source
+    could be asked about the day itself, so a failed request for it may be
+    passed over. For any other day it may not: the day may have a rate of its
+    own, and only the source can say it does not (a holiday).
+    """
+    return day.weekday() >= 5
+
+
+# A request that failed, as opposed to an answer without a rate.
+_FAILED = object()
 
 
 class ExchangeRateProvider:
@@ -64,7 +90,14 @@ class ECBExchangeRateProvider(ExchangeRateProvider):
         self.currency_code_mapping = currency_code_mapping_override if currency_code_mapping_override is not None else DEFAULT_CURRENCY_CODE_MAPPING.copy()
         self.request_timeout_seconds = request_timeout_seconds_override or DEFAULT_REQUEST_TIMEOUT_SECONDS
         
-        self.rates_cache: Dict[str, Dict[str, Optional[str]]] = {} # Date string -> {Currency Code -> Rate String or None for failure}
+        # Date string -> {Currency Code -> Rate String, or None when the ECB
+        # answered that the day has no rate}. A failed request is never
+        # stored (audit X08); it is remembered in _failed_fetches instead.
+        self.rates_cache: Dict[str, Dict[str, Optional[str]]] = {}
+        # (date string, currency) the ECB did not answer for, and when
+        # (time.monotonic()): in this instance only, and only for a while, so
+        # an outage costs one timeout per day and currency, not one per call.
+        self._failed_fetches: Dict[Tuple[str, str], float] = {}
         self._load_cache()
 
     def _load_cache(self):
@@ -102,6 +135,13 @@ class ECBExchangeRateProvider(ExchangeRateProvider):
         return self.currency_code_mapping.get(currency_code.upper(), currency_code.upper())
 
     def _fetch_rate_from_ecb(self, query_date: datetime.date, original_currency_code: str) -> Optional[Tuple[Decimal, datetime.date]]:
+        """The ECB rate of *query_date*: ``(rate, date)``.
+
+        ``None`` when the ECB answered and has no rate for the day (HTTP 404
+        "no results", or an answer without an observation for it). Raises
+        ``RateFetchError`` when the ECB could not be asked or its answer could
+        not be read — the day may well have a rate (audit X06, X08).
+        """
         effective_currency_code = self._get_effective_currency_code(original_currency_code)
         date_str = query_date.strftime("%Y-%m-%d")
         
@@ -158,9 +198,10 @@ class ECBExchangeRateProvider(ExchangeRateProvider):
                                         actual_date = datetime.datetime.strptime(actual_obs_date_str, "%Y-%m-%d").date()
                                         logger.info(f"ECB rate successfully fetched for {effective_currency_code} (orig: {original_currency_code}) on {actual_date}: {rate_decimal}")
                                         return rate_decimal, actual_date
-                                    except ValueError:
+                                    except (ValueError, InvalidOperation):
                                         logger.error(f"Could not convert rate value '{rate_value_list[0]}' to Decimal for {effective_currency_code} on {date_str}.")
-                                        return None
+                                        raise RateFetchError(
+                                            f"ECB sent an unreadable rate for {effective_currency_code} on {date_str}") from None
                             # If key not in observations, it means no data for this specific date.
                             logger.info(f"Rate for {effective_currency_code} on {date_str} (observation index {observation_key_for_date}) not present in 'observations' dict.")
                             return None
@@ -169,24 +210,60 @@ class ECBExchangeRateProvider(ExchangeRateProvider):
             return None
 
         except requests.exceptions.HTTPError as http_err:
-            response_text = http_err.response.text[:200] if http_err.response else "No response body"
-            if http_err.response is not None and http_err.response.status_code == 404:
+            # A Response is falsy for an error status, so test for None.
+            status = http_err.response.status_code if http_err.response is not None else None
+            response_text = http_err.response.text[:200] if http_err.response is not None else "No response body"
+            if status == 404:
+                 # The ECB's "No results found": it has no rate for the day.
                  logger.warning(f"ECB API returned 404 (Not Found) for {effective_currency_code} (orig: {original_currency_code}) on {date_str}. URL: {url}. Response: {response_text}")
-            else:
-                 logger.error(f"HTTP error occurred while fetching rate for {effective_currency_code} (orig: {original_currency_code}) on {date_str}: {http_err}. URL: {url}. Response: {response_text}")
+                 return None
+            logger.error(f"HTTP error occurred while fetching rate for {effective_currency_code} (orig: {original_currency_code}) on {date_str}: {http_err}. URL: {url}. Response: {response_text}")
+            raise RateFetchError(
+                f"ECB answered HTTP {status} for {effective_currency_code} on {date_str}") from None
         except json.JSONDecodeError as json_err:
             response_text_on_json_error = response.text[:200] if response is not None else "No response object"
             logger.error(f"JSONDecodeError parsing ECB response for {effective_currency_code} (orig: {original_currency_code}) on {date_str}: {json_err}. Response text: '{response_text_on_json_error}'. URL: {url}")
+            raise RateFetchError(
+                f"ECB sent an unreadable answer for {effective_currency_code} on {date_str}") from None
         except requests.exceptions.RequestException as req_err:
             logger.error(f"Request error occurred while fetching rate for {effective_currency_code} (orig: {original_currency_code}) on {date_str}: {req_err}. URL: {url}")
+            raise RateFetchError(
+                f"ECB could not be asked for {effective_currency_code} on {date_str}") from None
         except (KeyError, IndexError, TypeError) as parse_err: # Catch issues from malformed/unexpected JSON structure
             response_data_for_logging = "Response content unavailable or not valid JSON"
             if response is not None and response.content:
                 try: response_data_for_logging = str(response.json())[:200] # Try to log snippet of JSON
                 except json.JSONDecodeError: response_data_for_logging = response.text[:200] if hasattr(response, 'text') else "Non-JSON response content" # Log raw text if not JSON
             logger.error(f"Error parsing ECB API JSON structure for {effective_currency_code} (orig: {original_currency_code}) on {date_str}: {parse_err}. Response data snippet: {response_data_for_logging}")
-        
-        return None # General failure exit
+            raise RateFetchError(
+                f"ECB sent an answer of unexpected shape for {effective_currency_code} on {date_str}") from None
+
+    #: How long a failed request for a day is not repeated (cf. the ČNB provider).
+    FAILED_FETCH_RETRY_S = 600.0
+
+    def _today(self) -> datetime.date:
+        """The day from which on the ECB may still publish a rate."""
+        return datetime.date.today()
+
+    def _ask_ecb(self, day: datetime.date, day_str: str, effective_code: str,
+                 original_code: str):
+        """``_fetch_rate_from_ecb``, or ``_FAILED`` when the ECB did not answer.
+
+        A failure is remembered in this instance for FAILED_FETCH_RETRY_S, so
+        an outage is not asked again for every conversion of the same day.
+        """
+        key = (day_str, effective_code)
+        failed_at = self._failed_fetches.get(key)
+        if failed_at is not None and time.monotonic() - failed_at < self.FAILED_FETCH_RETRY_S:
+            return _FAILED
+        try:
+            fetched = self._fetch_rate_from_ecb(day, original_code)
+        except RateFetchError as exc:
+            logger.error(f"{exc} — not stored; asked again later.")
+            self._failed_fetches[key] = time.monotonic()
+            return _FAILED
+        self._failed_fetches.pop(key, None)
+        return fetched
 
     def get_rate(self, date_of_conversion: datetime.date, currency_code: str) -> Optional[Decimal]:
         original_currency_code_upper = currency_code.upper()
@@ -205,7 +282,7 @@ class ECBExchangeRateProvider(ExchangeRateProvider):
             if current_search_date_str in self.rates_cache:
                 if effective_currency_code_for_ecb in self.rates_cache[current_search_date_str]:
                     cached_rate_str = self.rates_cache[current_search_date_str][effective_currency_code_for_ecb]
-                    if cached_rate_str is None: # Explicit None means previously fetched and failed
+                    if cached_rate_str is None: # Explicit None: the ECB said this day has no rate
                         logger.debug(f"Rate for {effective_currency_code_for_ecb} on {current_search_date_str} (fallback {i} days for {original_date_str}) previously determined as unavailable. Skipping API call.")
                         # If it's the first day (i=0) and it's None, we might still want to retry if policies change,
                         # but for now, if it's None, it's None. For subsequent fallback days, continue to next older day.
@@ -217,7 +294,7 @@ class ECBExchangeRateProvider(ExchangeRateProvider):
                         logger.debug(f"Rate for {effective_currency_code_for_ecb} on {current_search_date_str} (fallback {i} days for {original_date_str}) from cache: {cached_rate_str}")
                         try:
                             return Decimal(cached_rate_str) # Initialize Decimal from string
-                        except ValueError:
+                        except (ValueError, InvalidOperation):
                             logger.error(f"Invalid rate format '{cached_rate_str}' in cache for {effective_currency_code_for_ecb} on {current_search_date_str}. Removing from cache.")
                             # Remove the bad entry and allow fetch attempt
                             del self.rates_cache[current_search_date_str][effective_currency_code_for_ecb] 
@@ -226,8 +303,24 @@ class ECBExchangeRateProvider(ExchangeRateProvider):
             # If not in cache, or bad entry removed, or day 0 and was None (and we decide to retry day 0 if None)
             # Attempt to fetch from ECB
             logger.debug(f"Cache miss or no explicit failure marker for {effective_currency_code_for_ecb} on {current_search_date_str} (fallback {i} days for {original_date_str}). Attempting fetch.")
-            fetched_data = self._fetch_rate_from_ecb(current_search_date, original_currency_code_upper) # Pass original code for logging in _fetch
-            
+            fetched_data = self._ask_ecb(current_search_date, current_search_date_str,
+                                         effective_currency_code_for_ecb,
+                                         original_currency_code_upper)
+            if fetched_data is _FAILED:
+                # The ECB did not answer, so nothing is known about this day
+                # (audit X06). A weekend has no rate of its own and is passed
+                # over; any other day may have one, and an earlier day's rate
+                # would be served in its place without a word.
+                if cache_updated_this_iteration:
+                    self._save_cache()
+                if has_no_fixing(current_search_date):
+                    continue
+                logger.error(
+                    f"No ECB rate for {effective_currency_code_for_ecb} on "
+                    f"{original_date_str}: the ECB could not be asked about "
+                    f"{current_search_date_str}, so an earlier day's rate is not used.")
+                return None
+
             # Ensure date entry exists in cache before trying to add currency rate to it
             if current_search_date_str not in self.rates_cache:
                 self.rates_cache[current_search_date_str] = {}
@@ -256,17 +349,24 @@ class ECBExchangeRateProvider(ExchangeRateProvider):
                      if cache_updated_this_iteration: self._save_cache()
                      logger.info(f"Using rate {rate_decimal} for {effective_currency_code_for_ecb} from {actual_rate_date} (target: {original_date_str}, fallback {i} days).")
                      return rate_decimal
-            else: # Fetch failed or no data for current_search_date
-                # Mark this date and currency as "failed to fetch" by storing None
-                # This avoids repeated API calls for the same missing rate within the same provider instance session.
+            elif current_search_date < self._today():
+                # The ECB answered that this past day has no rate (a weekend,
+                # a TARGET holiday): final, so stored as None and not asked
+                # again.
                 is_already_marked_none = (
                     effective_currency_code_for_ecb in self.rates_cache[current_search_date_str] and
                     self.rates_cache[current_search_date_str][effective_currency_code_for_ecb] is None
                 )
                 if not is_already_marked_none: # Avoid rewriting if already None
-                    self.rates_cache[current_search_date_str][effective_currency_code_for_ecb] = None 
+                    self.rates_cache[current_search_date_str][effective_currency_code_for_ecb] = None
                     cache_updated_this_iteration = True
-                    logger.debug(f"Fetch failed for {effective_currency_code_for_ecb} on {current_search_date_str}. Cached as None.")
+                    logger.debug(f"No ECB rate for {effective_currency_code_for_ecb} on {current_search_date_str}. Cached as None.")
+            else:
+                # Today (or later): the ECB publishes in the afternoon, so "no
+                # rate yet" is not "no rate" and is not stored (audit X08).
+                logger.debug(f"No ECB rate for {effective_currency_code_for_ecb} on {current_search_date_str} yet. Not cached.")
+                if not self.rates_cache[current_search_date_str]:
+                    del self.rates_cache[current_search_date_str]
 
             # Save cache if it was modified in this iteration
             if cache_updated_this_iteration:

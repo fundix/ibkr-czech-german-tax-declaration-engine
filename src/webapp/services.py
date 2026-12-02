@@ -26,6 +26,7 @@ import csv
 import hashlib
 import logging
 import re
+import secrets
 import shutil
 import time
 import unicodedata
@@ -469,6 +470,35 @@ _ACCOUNT_COLUMNS = ("ClientAccountID", "AccountId", "AccountAlias")
 #     identities reach a review section; FUT/FOP/WAR are no longer stocks; an
 #     empty TradeMoney/Proceeds cell is not a zero gross.
 _FINGERPRINT_VERSION = "v14"
+
+
+def _code_fingerprint(root: Path) -> str:
+    """A hash of every Python source under *root* (audit W02).
+
+    The compute cache hands back a stored run for the same statements only
+    when this matches too, so a change to the calculation that nobody marked
+    by bumping ``_FINGERPRINT_VERSION`` still recomputes. It is taken once, at
+    import: the code a process runs is the code it imported, even after the
+    files on disk have been updated under it. Other files (templates, static
+    assets, compiled bytecode) do not compute anything and are left out.
+    """
+    h = hashlib.sha256()
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root).as_posix()
+        if "__pycache__" in path.parts:
+            continue
+        try:
+            data = path.read_bytes()
+        except OSError:
+            data = b"<unreadable>"
+        h.update(rel.encode() + b"\0" + data + b"\0")
+    return h.hexdigest()[:16]
+
+
+# The source of src/ as this process imported it — see _code_fingerprint.
+# The manual version above still says when stored runs are stale for the
+# user to see; this only keeps the cache from reusing other code's results.
+_CODE_FINGERPRINT = _code_fingerprint(Path(__file__).resolve().parents[1])
 
 # Czech gloss for the shared AssetClassifier dialog labels (German origin).
 # Keyed on the exact label from AssetClassifier.classification_options() —
@@ -983,6 +1013,20 @@ class RunService:
             pass
         return h.hexdigest()
 
+    def _new_run_id(self, tax_year: int) -> str:
+        """A fresh run id: the year, the time to the second and a random tail.
+
+        The time alone gave two runs started within one second the same id,
+        and so one directory (audit D06). The tail sorts after the time, so
+        ids still sort by when they were made; one already on disk is never
+        handed out.
+        """
+        stamp = f"{tax_year}-{datetime.now():%Y%m%d-%H%M%S}"
+        while True:
+            run_id = f"{stamp}-{secrets.token_hex(3)}"
+            if not (self.runs_dir / run_id).exists():
+                return run_id
+
     def _mark_run_used(self, run_id: str) -> None:
         """Stamp a run reused from the compute cache with the time of use."""
         meta_path = self.runs_dir / run_id / "meta.json"
@@ -1000,6 +1044,11 @@ class RunService:
         fp = self._input_fingerprint(tax_year, fx_mode, pairing_method)
         for meta in self.list_runs(limit=None):
             if meta.get("input_fingerprint") != fp:
+                continue
+            if meta.get("code_fingerprint") != _CODE_FINGERPRINT:
+                # Same statements, other code (or a run from before the code
+                # was stamped): its figures may not be what this code gives,
+                # whether or not anyone bumped the fingerprint version (W02).
                 continue
             if (meta.get("computed_before_year_settled")
                     or meta.get("unverified_rate_dates")
@@ -1282,7 +1331,7 @@ class RunService:
                 )
                 self._mark_run_used(cached)
                 return None, cached
-        run_id = f"{tax_year}-{datetime.now():%Y%m%d-%H%M%S}"
+        run_id = self._new_run_id(tax_year)
         job_id = self.runner.submit(
             f"Výpočet {tax_year} ({fx_mode}/{pairing_method})",
             self._execute_run, run_id, tax_year, fx_mode, None, None, None, pairing_method,
@@ -1460,6 +1509,9 @@ class RunService:
             # Which version of the calculation made this run — see
             # _flag_stale_run for what reads it.
             "fingerprint_version": _FINGERPRINT_VERSION,
+            # The code that made it; find_cached_run reuses a run only for
+            # the same code (audit W02).
+            "code_fingerprint": _CODE_FINGERPRINT,
             # How the earlier years were taken to be filed when this run was
             # computed; _flag_stale_run compares it with the registry now.
             "prior_year_pairing": {
@@ -1647,7 +1699,7 @@ class RunService:
         running = self.runner.find_active(self.FETCH_JOB_KIND)
         if running is not None:
             return running.job_id, running.meta.get("run_id")
-        run_id = f"{tax_year}-{datetime.now():%Y%m%d-%H%M%S}"
+        run_id = self._new_run_id(tax_year)
         job_id = self.runner.submit(
             f"Stažení z IBKR + výpočet {tax_year} ({fx_mode})",
             self._fetch_and_run, run_id, tax_year, fx_mode,
@@ -1661,7 +1713,7 @@ class RunService:
         if not self.get_flex_config().configured:
             raise ValueError("IBKR Flex Web Service is not configured "
                              "(token + query IDs in data/webapp/ibkr_flex.json).")
-        run_id = f"{tax_year}-{datetime.now():%Y%m%d-%H%M%S}"
+        run_id = self._new_run_id(tax_year)
         return self.runner.run_sync(
             self._fetch_and_run, run_id, tax_year, fx_mode, timeout=900
         )
@@ -4670,7 +4722,7 @@ class RunService:
                 meta = self.get_run(cached)
                 if meta is not None:
                     return meta
-        run_id = f"{tax_year}-{datetime.now():%Y%m%d-%H%M%S}"
+        run_id = self._new_run_id(tax_year)
         return self.runner.run_sync(
             self._execute_run, run_id, tax_year, fx_mode, None, None, None, pairing_method,
             timeout=600,
