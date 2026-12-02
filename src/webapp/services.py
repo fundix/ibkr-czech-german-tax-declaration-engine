@@ -509,6 +509,8 @@ def _slot_models():
     return {
         "trades": RawTradeRecord, "cash": RawCashTransactionRecord,
         "positions_start": RawPositionRecord, "positions_end": RawPositionRecord,
+        # The Flex slot name of the positions statement.
+        "positions": RawPositionRecord,
         "corp_actions": RawCorporateActionRecord,
         "statement_of_funds": RawStatementOfFundsRecord,
     }
@@ -981,6 +983,16 @@ class RunService:
             pass
         return h.hexdigest()
 
+    def _mark_run_used(self, run_id: str) -> None:
+        """Stamp a run reused from the compute cache with the time of use."""
+        meta_path = self.runs_dir / run_id / "meta.json"
+        try:
+            meta = load_json(meta_path)
+            meta["last_used_at"] = _utc_now_iso()
+            dump_json(meta, meta_path)
+        except Exception as exc:  # noqa: BLE001 — ordering only, never fatal
+            logger.warning(f"Could not mark run {run_id} as used: {exc}")
+
     def find_cached_run(
         self, tax_year: int, fx_mode: str, pairing_method: str
     ) -> Optional[str]:
@@ -1268,6 +1280,7 @@ class RunService:
                 logger.info(
                     f"Cache hit for {tax_year}/{fx_mode}/{pairing_method} → {cached}"
                 )
+                self._mark_run_used(cached)
                 return None, cached
         run_id = f"{tax_year}-{datetime.now():%Y%m%d-%H%M%S}"
         job_id = self.runner.submit(
@@ -1419,12 +1432,16 @@ class RunService:
 
         # Its own converter, on its own provider: lots bought in earlier
         # years are converted only here, for the snapshot.
-        portfolio_converter = self._converter_factory()
-        dump_json(
-            self._build_portfolio(processing, tax_year, account_ids=account_ids,
-                                  cz_converter=portfolio_converter),
-            run_dir / "portfolio.json",
-        )
+        # Under the engine lock like the run's own provider (audit E08): the
+        # converter reads the rate cache when built and rewrites it whole when
+        # it saves, so two processes outside the lock overwrite each other.
+        with engine_file_lock():
+            portfolio_converter = self._converter_factory()
+            dump_json(
+                self._build_portfolio(processing, tax_year, account_ids=account_ids,
+                                      cz_converter=portfolio_converter),
+                run_dir / "portfolio.json",
+            )
 
         meta = {
             "run_id": run_id,
@@ -1790,6 +1807,13 @@ class RunService:
                 content = fetch(cfg.token, query_id,
                                 from_date=from_date, to_date=to_date,
                                 report=lambda detail: say(detail=detail))
+                # Checked as it arrives, not when stored: a held set must fail
+                # before any of it is written, or a closed year ends up with
+                # new trades next to old cash (review of W23).
+                try:
+                    check_statement(slot, content, columns=False)
+                except ValueError as exc:
+                    raise FlexFetchError(f"IBKR vrátil něco jiného než výpis: {exc}")
                 if whole_or_nothing:
                     held.append((slot, content))
                 else:
@@ -2300,6 +2324,11 @@ class RunService:
         year_dir = self.data_dir / str(tax_year)
         year_dir.mkdir(parents=True, exist_ok=True)
         content = fetch(token, query_id, report=report)
+        try:
+            check_statement("positions", content, columns=False)
+        except ValueError as exc:
+            # An XML or HTML answer must not replace the positions (W23).
+            raise FlexFetchError(f"IBKR vrátil něco jiného než výpis: {exc}")
         path = year_dir / self._FLEX_SLOT_FILES["positions"]
         # Keep the previous statement one step from the bin. The year guard
         # above makes the destructive case unreachable, but this file is a
@@ -2853,6 +2882,8 @@ class RunService:
         quantity: Decimal,
         price: Optional[Decimal] = None,
         skip_quantity: Decimal = Decimal(0),
+        reserved_by_date: Optional[Dict[str, Decimal]] = None,
+        skip_order: str = "consumption",
     ) -> Dict[str, Any]:
         pf = self.load_portfolio(run_id)
         if pf is None:
@@ -2866,8 +2897,34 @@ class RunService:
             self._compute_simulation, pos, quantity, price, result, skip_quantity,
             pf.get("tax_year") or meta.get("tax_year"),
             meta.get("pairing_method") or "fifo",
+            reserved_by_date or {},
+            skip_order,
             timeout=120,
         )
+
+    @staticmethod
+    def _lots_without_reserved(lots: List[Dict[str, Any]],
+                               reserved: Dict[str, Decimal]):
+        """The lots less what other targets reserve, by acquisition date.
+
+        Returns ``(lots, reserved_total)``; a lot reserved whole drops out, a
+        part reservation leaves a copy with the rest of its quantity.
+        """
+        left = {k: Decimal(str(v)) for k, v in (reserved or {}).items() if v}
+        out, taken = [], Decimal(0)
+        for lot in lots:
+            qty = Decimal(str(lot.get("quantity") or 0))
+            want = left.get(lot.get("acquisition_date"), Decimal(0))
+            if want > 0:
+                take = min(qty, want)
+                left[lot["acquisition_date"]] = want - take
+                taken += take
+                qty -= take
+                if qty <= 0:
+                    continue
+                lot = dict(lot, quantity=str(qty))
+            out.append(lot)
+        return out, taken
 
     @staticmethod
     def _lots_after_skip(lots: List[Dict[str, Any]], skip: Decimal):
@@ -2902,6 +2959,8 @@ class RunService:
         skip_quantity: Decimal = Decimal(0),
         run_year: Optional[int] = None,
         pairing_method: str = "fifo",
+        reserved_by_date: Optional[Dict[str, Decimal]] = None,
+        skip_order: str = "consumption",
     ) -> Dict[str, Any]:
         from datetime import date as _date, timedelta as _timedelta
         today = _date.today()
@@ -2934,17 +2993,27 @@ class RunService:
             else:
                 raise ValueError("Cena není k dispozici — zadejte ji ručně.")
 
-        lot_pairs, skipped = self._lots_after_skip(
-            pos.get("lots", []), Decimal(str(skip_quantity or 0)))
         # The run's pairing method decides which lots a sale consumes
         # (audit W16): LIFO the newest first; the weighted average prices
         # every unit at the average cost while the lots keep their dates for
         # the time test (FIFO identity, as in the engine). Optimal pairing
         # depends on the whole year's sales and is approximated by FIFO.
+        # Option ledgers are always paired FIFO by the engine.
         method = (pairing_method or "fifo").lower()
+        if pos.get("category") == "OPTION":
+            method = "fifo"
         pairing_note = None
-        if method == "lifo":
-            lot_pairs = list(reversed(lot_pairs))
+        lots, reserved_total = self._lots_without_reserved(
+            pos.get("lots", []), reserved_by_date or {})
+        # A skip counts shares that come FIRST in the order of consumption:
+        # under LIFO those are the newest (cheaper rungs of a ladder took
+        # them). Only "acquired_before" -- a rung pinned to a purchase --
+        # skips the older lots whatever the method, and then sells its own.
+        lifo_order = method == "lifo" and skip_order != "acquired_before"
+        if lifo_order:
+            lots = list(reversed(lots))
+        lot_pairs, skipped = self._lots_after_skip(
+            lots, Decimal(str(skip_quantity or 0)))
         average_unit_cost = None
         if method == "weighted_average":
             held = [(Decimal(str(l.get("quantity") or 0)), Decimal(str(l["unit_cost_eur"])))
@@ -2956,7 +3025,8 @@ class RunService:
             pairing_note = ("Výpočet páruje metodou optimal, která závisí na všech "
                             "prodejích roku — simulace ji přibližuje párováním FIFO.")
         available = max(
-            Decimal(0), Decimal(str(pos.get("quantity_long") or 0)) - skipped)
+            Decimal(0),
+            Decimal(str(pos.get("quantity_long") or 0)) - skipped - reserved_total)
         qty = min(Decimal(str(quantity)), available)
         if qty <= 0:
             raise ValueError("Počet kusů musí být kladný.")
@@ -3024,7 +3094,11 @@ class RunService:
         # Crossing the limit with this sale makes this year's sales exempt so
         # far by the limit taxable too; their gains are not in the run's
         # taxable figures, so the estimate below leaves them out -- and says so.
-        limit_crossed = (time_test_applies and existing > 0
+        # Only when the limit actually exempted something this year: proceeds
+        # of sales exempt by the time test count towards it too, and crossing
+        # the limit changes nothing for those (review of W14).
+        limit_applied = bool(Decimal(str(limit_items.get("annual_limit_applied") or 0)))
+        limit_crossed = (time_test_applies and limit_applied and existing > 0
                          and existing <= threshold < combined)
 
         # The tax this sale ADDS to the year (audit W14): the year's base with
@@ -4102,9 +4176,20 @@ class RunService:
                  and Decimal(str(z["price"])) < Decimal(str(zone["price"]))),
                 Decimal(0),
             )
+        # The lots pinned rungs reserve are not this rung's to sell (audit
+        # W10): the overview reserves them, so the simulation must too.
+        reserved: Dict[str, Decimal] = {}
+        if not zone.get("lot_acquired"):
+            for z in overview_row["open_zones"]:
+                if (z.get("id") != zone_id and z.get("consumes")
+                        and z.get("lot_acquired")):
+                    reserved[z["lot_acquired"]] = (reserved.get(z["lot_acquired"], Decimal(0))
+                                                   + Decimal(str(z["sellable"])))
         sim = self.simulate_sale(run_id, symbol, quantity=qty,
                                  price=Decimal(str(zone["price"])),
-                                 skip_quantity=skip)
+                                 skip_quantity=skip, reserved_by_date=reserved,
+                                 skip_order=("acquired_before" if zone.get("lot_acquired")
+                                             else "consumption"))
         return {"sim": sim, "zone": zone, "symbol": symbol,
                 "skip_quantity": skip,
                 "pairing_method": (self.get_run(run_id) or {}).get("pairing_method")}
@@ -4159,10 +4244,17 @@ class RunService:
 
         # Prefix both ways: the sheet value may be truncated, or it may carry
         # a suffix the description lacks ("Evolution AB (publ)" vs "EVOLUTION AB").
+        # At a word boundary only (audit W12): "a" is no prefix of "apple
+        # inc", and taking it as one picked a title silently, skipping the
+        # similarity thresholds below.
+        def _word_prefix(longer: str, shorter: str) -> bool:
+            return longer.startswith(shorter) and (
+                len(longer) == len(shorter) or not longer[len(shorter)].isalnum())
+
         prefix = []
         for p in positions:
             desc = _norm_text(p.get("description"))
-            if desc and (desc.startswith(needle) or needle.startswith(desc)):
+            if desc and (_word_prefix(desc, needle) or _word_prefix(needle, desc)):
                 prefix.append(p["symbol"])
         if len(prefix) == 1:
             return {"symbol": prefix[0], "how": "částečný název", "candidates": []}
@@ -4389,7 +4481,12 @@ class RunService:
         capped lookup stops seeing the closed years at all.
         """
         metas = self._raw_run_metas()
-        metas.sort(key=lambda m: m.get("created_at", ""), reverse=True)
+        # A run handed back by the compute cache counts as the newest from
+        # then on (audit W09): otherwise a later what-if run of the same year
+        # stays "latest", and MCP tools without run_id read it instead of the
+        # run just returned.
+        metas.sort(key=lambda m: max(m.get("last_used_at") or "",
+                                     m.get("created_at") or ""), reverse=True)
         cache: Dict[str, Any] = {}  # the registry, read once for the listing
         return [self._flag_stale_run(m, cache) for m in metas[:limit]]
 
@@ -4568,6 +4665,7 @@ class RunService:
         if not force:
             cached = self.find_cached_run(tax_year, fx_mode, pairing_method)
             if cached:
+                self._mark_run_used(cached)
                 meta = self.get_run(cached)
                 if meta is not None:
                     return meta
