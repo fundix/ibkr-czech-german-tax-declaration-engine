@@ -3,13 +3,17 @@
 Czech annual exempt limit evaluator for security disposal proceeds.
 
 Implements the 2025+ amendment rule: if total gross disposal proceeds
-(``proceeds_czk``) for eligible SECURITY_DISPOSAL items do not exceed
-the configured threshold (default CZK 100 000), those items are exempt.
+for eligible SECURITY_DISPOSAL items do not exceed the configured
+threshold (default CZK 100 000), those items are exempt.
 
 Key design decisions:
-- **Metric used for the limit test**: ``proceeds_czk`` (gross disposal
-  proceeds in CZK), NOT gain/loss.  This matches the legislative text
-  which refers to "příjem" (income/proceeds), not "zisk" (profit).
+- **Metric used for the limit test**: the proceeds BEFORE the costs of the
+  sale (``proceeds_before_costs_czk``: commission and transaction tax added
+  back, and a premium paid on an exercised put; a premium received on an
+  assigned call stays in), NOT gain/loss and not the net proceeds. The
+  statute speaks of income ("úhrn příjmů", §4 odst. 1 ZDP), which the costs
+  of the sale do not reduce (audit V15, owner's choice of 2026-12-02). An
+  item without that figure falls back to the net ``proceeds_czk``.
 - **Proceeds sum**: ALL ``SECURITY_DISPOSAL`` items with CZK proceeds,
   including those the time test already exempted. The threshold is tested
   on the year's total gross proceeds from transfers and only then is the
@@ -101,7 +105,7 @@ def evaluate_annual_limit(
 
     for it in items:
         if _counts_toward_limit(it):
-            total_proceeds += it.proceeds_czk
+            total_proceeds += limit_income_czk(it)
 
         if _can_be_exempted(it):
             it.qualifies_for_annual_limit = True
@@ -269,6 +273,14 @@ def _counts_toward_limit(it: CzTaxItem) -> bool:
         it.item_type in _ANNUAL_LIMIT_ELIGIBLE_TYPES
         and it.proceeds_czk is not None
     )
+
+
+def limit_income_czk(it: CzTaxItem) -> Decimal:
+    """The income one disposal adds to the annual-limit total: its proceeds
+    before the costs of the sale where known, else its net proceeds."""
+    if it.proceeds_before_costs_czk is not None:
+        return it.proceeds_before_costs_czk
+    return it.proceeds_czk
 
 
 def missing_proceeds_disposals(items: List[CzTaxItem]) -> List[CzTaxItem]:

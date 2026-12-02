@@ -25,7 +25,8 @@ Scenario (all USD):
               cap, which the §16/2 base rounding then trims to 356.33
 
 Annual 100k limit: taxable disposal proceeds (ALPHA only) = 136,256.86 CZK
-> 100,000 -> deliberately NOT applied.
+> 100,000 -> deliberately NOT applied. (The limit itself is tested on all
+disposals before the costs of the sale, 181,846.28 CZK; see the §10 test.)
 """
 from decimal import Decimal
 
@@ -178,7 +179,11 @@ class TestGoldenE2ECz(FifoTestCaseBase):
         # the 45,543.93 CZK the time test exempted (the two titles cannot be
         # combined) -> 181,800.79 > 100k -> limit NOT applied. The taxable
         # figures above are unaffected: the total was over the limit either way.
-        assert q2(line["annual_limit_eligible_proceeds_czk"]) == Decimal("181800.79")
+        # Since audit 2026-11 V15 the test is on income BEFORE the costs of
+        # the sale: the 1 USD commission of each sale is added back at its
+        # own leg's rate (OLDCO 22.78 + ALPHA 22.71 = 45.50 CZK), so the
+        # total is 181,846.28.
+        assert q2(line["annual_limit_eligible_proceeds_czk"]) == Decimal("181846.28")
         assert Decimal(line["annual_limit_applied"]) == 0
 
     def test_section_8_dividends_and_wht(self):

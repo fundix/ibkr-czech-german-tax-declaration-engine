@@ -271,6 +271,17 @@ def evaluate_foreign_tax_credit(
         )
         cap_rate = (config.default_max_credit_rate if cap_rate_defaulted
                     else config.country_credit_caps[source_country])
+        # Interest has a treaty article of its own (čl. 11), and its rate is
+        # often lower than the dividend one — for Ireland it is nil (audit
+        # X26). A state whose interest rate has been read gets that cap.
+        is_interest = it.item_type in _INTEREST_ITEM_TYPES
+        interest_cap_verified = bool(
+            is_interest and source_country
+            and source_country in config.country_interest_credit_caps
+        )
+        if interest_cap_verified:
+            cap_rate = config.country_interest_credit_caps[source_country]
+            cap_rate_defaulted = False
 
         # Compute cap. Negative gross income (a reversal/correction) bears no
         # Czech tax, so it can never support a credit — clamp to zero rather
@@ -291,6 +302,20 @@ def evaluate_foreign_tax_credit(
             review_note = (
                 "Missing source_country on WHT record — "
                 "default cap rate applied; manual verification needed"
+            )
+            summary.pending_review_count += 1
+            summary.pending_review_total_czk += wht_paid
+        elif is_interest and not interest_cap_verified and wht_paid > ZERO:
+            # Tax withheld on interest by a state whose interest rate is not
+            # in the table: the dividend cap is applied, which can be too
+            # generous (owner's choice of 2026-12-02: keep it, but review).
+            review_status = "PENDING_MANUAL_REVIEW"
+            review_note = (
+                f"Daň sražená z úroků ({source_country}): sazba smlouvy pro "
+                f"úroky (čl. 11) není v tabulce ověřena, k zápočtu je použit "
+                f"strop pro dividendy {cap_rate * 100:.0f} %. U úroků bývá "
+                f"sazba nižší nebo nulová — ověřte smlouvu; co smlouva "
+                f"nepřipouští, se nezapočítává a vymáhá se ve státě zdroje."
             )
             summary.pending_review_count += 1
             summary.pending_review_total_czk += wht_paid

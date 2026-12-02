@@ -147,6 +147,13 @@ class CzTaxItem:
     cost_basis_czk: Optional[Decimal] = None
     proceeds_czk: Optional[Decimal] = None
     gain_loss_czk: Optional[Decimal] = None
+    # Proceeds BEFORE the costs of the sale (commission, transaction tax, a
+    # premium paid on an exercised put): the income ("příjem") that the
+    # §4 odst. 1 ZDP 100 000 CZK limit and the §38v notice are measured on
+    # (audit V15). None where the engine has no such figure; the net
+    # proceeds_* then stand in.
+    proceeds_before_costs_eur: Optional[Decimal] = None
+    proceeds_before_costs_czk: Optional[Decimal] = None
 
     # --- FX audit ---
     fx: Optional[FxConversionRecord] = None
@@ -250,6 +257,10 @@ class CzTaxItem:
             "gain_loss_eur": str(self.gain_loss_eur) if self.gain_loss_eur is not None else None,
             "cost_basis_czk": str(self.cost_basis_czk) if self.cost_basis_czk is not None else None,
             "proceeds_czk": str(self.proceeds_czk) if self.proceeds_czk is not None else None,
+            "proceeds_before_costs_eur": (str(self.proceeds_before_costs_eur)
+                                          if self.proceeds_before_costs_eur is not None else None),
+            "proceeds_before_costs_czk": (str(self.proceeds_before_costs_czk)
+                                          if self.proceeds_before_costs_czk is not None else None),
             "gain_loss_czk": str(self.gain_loss_czk) if self.gain_loss_czk is not None else None,
             "quantity": str(self.quantity) if self.quantity is not None else None,
             "wht_total_czk": str(self.total_wht_czk()),
@@ -281,3 +292,12 @@ class CzTaxItem:
             d["fx_rate"] = str(self.fx.fx_rate_inverse)
             d["fx_date_used"] = self.fx.fx_date_used
         return d
+
+
+def is_unlinked_wht_refund(item: "CzTaxItem") -> bool:
+    """A standalone withholding item (one no income could be linked to) that
+    returns tax rather than withholding it: a negative amount, as positive
+    means paid. Such a refund belongs to an earlier year — it stays out of
+    this year's tax-paid figures and under review (audit X05)."""
+    return (item.item_type == CzTaxItemType.OTHER
+            and (item.original_amount or Decimal(0)) < 0)

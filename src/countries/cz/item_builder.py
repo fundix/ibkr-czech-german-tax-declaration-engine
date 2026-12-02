@@ -29,7 +29,7 @@ from src.countries.cz.enums import (
 from src.countries.cz.currency_gains import CzCurrencyGains, CzCurrencyRecognition
 from src.countries.cz.fx_policy import CzCurrencyConverter, FxConversionRecord
 from src.countries.cz.tax_items import (
-    CzTaxItem, CzTaxItemType, CzTaxReviewStatus, CzWhtRecord,
+    CzTaxItem, CzTaxItemType, CzTaxReviewStatus, CzWhtRecord, is_unlinked_wht_refund,
 )
 from src.domain.assets import Asset
 from src.domain.enums import AssetCategory, FinancialEventType, RealizationType
@@ -891,6 +891,22 @@ def _build_unlinked_wht_items(
             **meta,
         )
         item.tax_review_note = "Unlinked WHT — no matching income event found"
+        if is_unlinked_wht_refund(item):
+            # A refund nothing in this year can be linked to: typically tax
+            # withheld in an earlier year and returned now. It does not reduce
+            # the tax paid this year, and whether it changes anything depends
+            # on what was credited back then (audit X05, owner's choice of
+            # 2026-12-02: keep it out of this year's figure, review it).
+            item.tax_review_status = CzTaxReviewStatus.PENDING_MANUAL_REVIEW
+            item.tax_review_note = (
+                f"Vratka srážkové daně ({orig_amt} {orig_cur}, {wht.event_date}), "
+                f"kterou nelze spárovat s žádným příjmem ani srážkou tohoto roku "
+                f"— nejspíš vratka daně z dřívějšího roku. Do daně zaplacené "
+                f"v zahraničí za tento rok se nepočítá. Byla-li vrácená daň "
+                f"v původním roce započtena (Příloha č. 3), podejte za ten rok "
+                f"dodatečné přiznání; vratka daně sražené nad smluvní sazbu "
+                f"zápočet nemění."
+            )
         if fx is not None and czk is None:
             item.fx_conversion_failed = True
         items.append(item)
@@ -970,6 +986,13 @@ def _build_disposal_items(
                 rgl.total_cost_basis_eur, cost_date,
                 getattr(rgl, "cost_basis_components_eur", None), fx, fx_records)
         proceeds_czk, fx_proceeds = _convert_eur(rgl.total_realization_value_eur, proceeds_date, fx, fx_records)
+        # The same proceeds before the costs of the sale, at the same day's
+        # rate: what the annual limit is tested on (audit V15). Converted
+        # into a scratch list so the audit trail keeps one record per leg.
+        before_costs_eur = getattr(rgl, "total_realization_value_before_costs_eur", None)
+        before_costs_czk: Optional[Decimal] = None
+        if before_costs_eur is not None:
+            before_costs_czk, _ = _convert_eur(before_costs_eur, proceeds_date, fx, [])
 
         # §10 gain in CZK = proceeds(@sale) − cost(@acquisition).
         gl_czk: Optional[Decimal] = None
@@ -1008,6 +1031,8 @@ def _build_disposal_items(
             category_needs_review=category_requires_manual_review(cat.name),
             **meta,
         )
+        item.proceeds_before_costs_eur = before_costs_eur
+        item.proceeds_before_costs_czk = before_costs_czk
         if fx is not None and (cost_czk is None or proceeds_czk is None):
             item.fx_conversion_failed = True
         items.append(item)

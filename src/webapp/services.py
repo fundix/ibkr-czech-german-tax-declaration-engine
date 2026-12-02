@@ -477,7 +477,14 @@ _ACCOUNT_COLUMNS = ("ClientAccountID", "AccountId", "AccountAlias")
 #     signed; a year-end positions mismatch (and any other "DO NOT FILE"
 #     section) is counted in the JSON warnings, the run summary and the form
 #     warnings. Same statements, different figures in those cases.
-_FINGERPRINT_VERSION = "v15"
+# v16: tax law (audit 2026-11, group F3). The 100 000 CZK limit is
+#     tested on proceeds before the costs of the sale; Irish tax on interest
+#     is not creditable and other states' interest tax goes to review; an
+#     unlinkable refund of withholding tax leaves the year's tax paid; the
+#     §16a total rounds each tax up on its own line (ř. 60 + ř. 74a), and the
+#     verdicts rank the tax each choice recommends paying. The form gained
+#     the variant-B lines and a §38v notice.
+_FINGERPRINT_VERSION = "v16"
 
 
 def _code_fingerprint(root: Path) -> str:

@@ -363,7 +363,9 @@ class TestInterestFtc:
 
         assert rec.foreign_tax_paid_czk == Decimal("50")
         assert rec.actual_creditable_czk == Decimal("50")  # 50 ≤ 500*0.15=75
-        assert rec.review_status == "RESOLVED"
+        # The US interest rate of the treaty is not in the table: the dividend
+        # cap applies, but the item goes to review (audit X26).
+        assert rec.review_status == "PENDING_MANUAL_REVIEW"
 
     def test_interest_without_wht(self):
         """Interest without WHT → zero credit, no crash."""

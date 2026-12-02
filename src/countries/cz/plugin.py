@@ -49,7 +49,9 @@ from src.countries.cz.item_builder import (
 from src.countries.cz.loss_offsetting import CzLossOffsettingResult, compute_loss_offsetting
 from src.countries.cz.form_mapping import CzFormMappingResult, build_form_mapping
 from src.countries.cz.tax_liability import CzTaxLiabilitySummary, compute_tax_liability
-from src.countries.cz.tax_items import CzTaxItem, CzTaxItemType, CzTaxReviewStatus, CzWhtRecord
+from src.countries.cz.tax_items import (
+    CzTaxItem, CzTaxItemType, CzTaxReviewStatus, CzWhtRecord, is_unlinked_wht_refund,
+)
 from src.countries.cz.merger_treatment import CzMergerPolicy
 from src.countries.cz.time_test import evaluate_time_test
 from src.domain.assets import Asset
@@ -226,7 +228,11 @@ class CzechTaxAggregator:
         for it in items:
             if it.section == CzTaxSection.CZ_8_DIVIDENDS:
                 if it.item_type == CzTaxItemType.OTHER:
-                    # Unlinked WHT standalone item — count WHT only, not as income
+                    # Unlinked WHT standalone item — count WHT only, not as
+                    # income. A refund nothing could be linked to belongs to an
+                    # earlier year and is left out (audit X05).
+                    if is_unlinked_wht_refund(it):
+                        continue
                     div_wht += it.total_wht_czk() if has_fx else sum(
                         (
                             # EUR mode: summing across currencies would mix
@@ -258,6 +264,9 @@ class CzechTaxAggregator:
             elif it.section == CzTaxSection.CZ_8_INTEREST:
                 if it.item_type == CzTaxItemType.OTHER:
                     # Unlinked interest-style WHT — count WHT only, not income
+                    # (and not a refund of an earlier year, audit X05).
+                    if is_unlinked_wht_refund(it):
+                        continue
                     int_wht += it.total_wht_czk() if has_fx else _eur_wht_sum(it.wht_records)
                     continue
                 int_count += 1

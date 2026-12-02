@@ -35,6 +35,7 @@ from src.countries.cz.tax_items import (
     CzTaxItem,
     CzTaxItemType,
     CzTaxReviewStatus,
+    is_unlinked_wht_refund,
 )
 from src.utils.type_utils import parse_ibkr_date
 
@@ -196,6 +197,12 @@ def evaluate_time_test(
             item.exemption_reason = None
             item.included_in_tax_base = False
             item.tax_review_status = CzTaxReviewStatus.PENDING_MANUAL_REVIEW
+            continue
+
+        if is_unlinked_wht_refund(item):
+            # A refund of withholding tax that nothing in the year links to:
+            # no holding period, and the review item_builder put it under
+            # must survive (audit X05).
             continue
 
         if item.item_type in _NO_TIME_TEST_ITEM_TYPES:

@@ -156,7 +156,7 @@ confirmed entry cite the paragraph without a letter rather than guessing.
 | Rule | Status |
 |------|--------|
 | Threshold: CZK 100,000 of gross disposal proceeds | **IMPLEMENTED** |
-| Metric: `proceeds_czk` (gross proceeds), NOT gain/loss | **IMPLEMENTED** |
+| Metric: proceeds before the costs of the sale (`proceeds_before_costs_czk`; commission, transaction tax and a premium paid on a put added back, a premium received on a call kept), NOT gain/loss | **IMPLEMENTED** (audit 2026-11 V15; net `proceeds_czk` where no such figure exists) |
 | Applies only to SECURITY_DISPOSAL items | **IMPLEMENTED** |
 | Options NOT eligible | **IMPLEMENTED** |
 | Dividends/interest NOT eligible | **IMPLEMENTED** |
@@ -291,7 +291,7 @@ completely different consequences, so it is reported as both:
 | Field | Meaning | Where it goes |
 |-------|---------|---------------|
 | `treaty_excess_ftc` | `paid − preliminary` — withheld **above** the treaty rate | **Not on the return.** §38f odst. 5 counts foreign tax only up to the treaty rate, so this is a refund claim against the source state. Usually signals a missing form (e.g. W-8BEN for US). |
-| `uncredited_ftc` | `preliminary − final_creditable` — treaty-eligible credit lost to the §38f/1 proportional cap or the §38f/8 per-state cap | **Příloha 3, ř. 329** (defined as ř. 323 − ř. 328). Deductible as an expense under §24 odst. 2 písm. ch) in the following period. |
+| `uncredited_ftc` | `preliminary − final_creditable` — treaty-eligible credit lost to the §38f/1 proportional cap or the §38f/8 per-state cap | **Příloha 3, ř. 329** (defined as ř. 323 − ř. 328). An expense under §24 odst. 2 písm. ch) in the following period, but only against income with actual expenses under §24 (§7 or §9 without a flat-rate allowance); it never reduces a §8 or §10 base. |
 
 The two always sum back to `non_creditable_ftc`. Mapping the *total* onto
 ř. 329 — as the engine did before — contradicts that line's own definition

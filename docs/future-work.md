@@ -59,9 +59,9 @@ recommended execution order.
       `country_credit_caps` now ships 12 verified portfolio-dividend caps
       with treaty citations (US/DE/IE/GB/CH/CA/JP/AU 15 %; NL/FR/AT/LU
       10 % — NL withholds 15 % domestically but only 10 % is creditable).
-      LIMITATION (documented in config): one cap per country is applied to
-      all WHT; interest caps differ (often 0 %) — review manually if an
-      interest WHT row appears.
+      Interest WHT: `country_interest_credit_caps` (treaty Art. 11) holds
+      Ireland at 0 % (163/1996 Sb.); any other state's interest WHT keeps
+      the dividend cap and is sent to manual review (audit 2026-11 X26).
 - [x] **Pre-2014 time test rule.** DONE (2026-07-03): securities acquired
       before 2014-01-01 use the 6-month test (čl. II bod 5 zák. opatření
       č. 344/2013 Sb.) with the ≤5 % direct-share assumption noted on
@@ -214,8 +214,9 @@ are IBKR-only by design. What remains, ordered by value-for-effort:
       results-page tip banner. Covered by
       `tests/test_cz_dividend_separate_base.py` (9). LIMITATION: the election
       itself stays with the taxpayer — the primary DAP layout still files
-      dividends in §8; only the exact §16a form line is left to verify per
-      form vzor. CORRECTED 2026-11-27 (audit X04): the separate base takes
+      dividends in §8; the variant-B lines (ř. 38 without the income,
+      Příloha č. 4 ř. 401a–414, ř. 74a, ř. 75) are mapped since audit
+      2026-11 X22. CORRECTED 2026-11-27 (audit X04): the separate base takes
       foreign interest as well — the election covers all foreign §8 income
       or none (§8 odst. 8 ZDP), so nothing credit-bearing stays in the
       general base of that scenario and the credit is no longer split by
