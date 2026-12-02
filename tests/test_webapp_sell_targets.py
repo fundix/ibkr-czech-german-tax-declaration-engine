@@ -9,10 +9,13 @@ import json
 from decimal import Decimal
 
 import pytest
-from fastapi.testclient import TestClient
 
-from src.webapp.app import create_app
-from src.webapp.services import MAX_ZONES_PER_SYMBOL, RunService, _parse_decimal_cz
+pytest.importorskip("fastapi")  # the web extra: skipped, not a collection error
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from src.webapp.app import create_app  # noqa: E402
+from src.webapp.services import MAX_ZONES_PER_SYMBOL, RunService, _parse_decimal_cz  # noqa: E402
 
 
 @pytest.fixture

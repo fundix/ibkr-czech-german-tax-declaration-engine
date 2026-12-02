@@ -279,12 +279,18 @@ uv run python -m src.main --country cz --no-interactive \
   --pos_start data/real_2024/positions_soy_2023.csv \
   --pos_end data/real_2024/positions_eoy_2024.csv \
   --corp_actions data/real_2024/corp_actions_merged.csv \
+  --statement-of-funds data/real_2024/statement_of_funds_merged.csv \
   --cz-fx-mode compare \
   --output-json vysledek.json --output-xlsx vysledek.xlsx
 ```
 
 `--cz-fx-mode compare` spočítá denní i jednotný kurz a doporučí levnější
 režim (exporty dostanou přípony `.daily`/`.uniform`).
+
+`--statement-of-funds` je volitelný (Query 5, spojená za všechny roky jako
+Trades). Bez něj běh nespočítá kurzový zisk z pozbytí měny (§10) ani
+nedoplní transakční daň trhu, když soubor Trades nemá sloupec Taxes.
+Neexistující cesta je chyba, ne tiché vynechání.
 
 ## Časté chyby
 

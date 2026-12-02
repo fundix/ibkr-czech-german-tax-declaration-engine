@@ -888,7 +888,17 @@ class DomainEventFactory:
                                 f"({new_asset_symbol_from_desc})."
                             )
                          elif new_asset:
-                            common_ca_params_kw_base["gross_amount_foreign_currency"] = Decimal('0.0')
+                            # Cash paid on top of the shares ("1 FOR 2 AND USD
+                            # 5.00") is the disposing row's Proceeds. Zeroing
+                            # it valued the exchange at the shares alone
+                            # (audit X16); the processor adds it to the
+                            # proceeds or refuses, by the merger's regime.
+                            # Only the disposing row (negative quantity) is
+                            # read: the other row would be the same money.
+                            boot = safe_decimal(rca.proceeds, default=Decimal('0.0'))
+                            disposing = quantity_ca is not None and quantity_ca < Decimal(0)
+                            common_ca_params_kw_base["gross_amount_foreign_currency"] = (
+                                boot.copy_abs() if disposing and boot else Decimal('0.0'))
                             common_ca_params_kw = {k: v for k, v in common_ca_params_kw_base.items() if v is not None}
                             domain_ca_event_instance = CorpActionMergerStock(
                                 asset_internal_id=affected_asset.internal_asset_id, event_date=event_date_str,

@@ -35,7 +35,7 @@ from .event_processors.corporate_action_processor import (
 )
 from .event_processors.option_processor import (
     OptionExerciseProcessor, OptionAssignmentProcessor, OptionExpirationWorthlessProcessor,
-    _make_pending_adjustment,
+    _make_pending_adjustment, mark_premium_on_trade, premium_share,
 )
 
 
@@ -176,7 +176,8 @@ def _apply_historical_option_premiums(
                     (d.consumed_quantity * d.value_per_unit_eur for d in details),
                     Decimal(0),
                 )
-                pending[event.event_id] = _make_pending_adjustment(premium, event, asset)
+                pending[event.event_id] = _make_pending_adjustment(
+                    premium, event, asset, details)
 
             elif isinstance(event, OptionExpirationWorthlessEvent) and isinstance(asset, Option):
                 led = _ledger_for(asset)
@@ -194,12 +195,8 @@ def _apply_historical_option_premiums(
             ):
                 adj = pending[event.related_option_event_id]
                 trade_qty = (event.quantity or Decimal(0)).copy_abs()
-                expected = adj["expected_stock_qty"]
                 remaining = adj["remaining_stock_qty"]
-                if expected <= Decimal(0) or trade_qty >= remaining:
-                    share = adj["premium_remaining_eur"]
-                else:
-                    share = adj["premium_eur"] * trade_qty / expected
+                share, share_original = premium_share(adj, trade_qty)
                 # PRD 2.4 sign convention (mirrors TradeProcessor): call
                 # premiums INCREASE the stock leg's value (buy cost / sale
                 # proceeds), put premiums DECREASE it.
@@ -207,7 +204,7 @@ def _apply_historical_option_premiums(
                 event.net_proceeds_or_cost_basis_eur = (
                     event.net_proceeds_or_cost_basis_eur + sign * share
                 )
-                adj["premium_remaining_eur"] -= share
+                mark_premium_on_trade(event, adj, sign, share, share_original)
                 adj["remaining_stock_qty"] = max(Decimal(0), remaining - trade_qty)
                 if adj["remaining_stock_qty"] <= Decimal(0):
                     del pending[event.related_option_event_id]

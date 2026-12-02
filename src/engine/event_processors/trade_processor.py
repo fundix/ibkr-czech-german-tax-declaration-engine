@@ -11,6 +11,7 @@ from src.domain.enums import FinancialEventType, AssetCategory
 from src.identification.asset_resolver import AssetResolver # Added
 from src.domain.assets import Option, Asset, is_option_deliverable
 from .base_processor import EventProcessor
+from .option_processor import mark_premium_on_trade, premium_share
 
 logger = logging.getLogger(__name__)
 
@@ -94,14 +95,9 @@ class TradeProcessor(EventProcessor):
             # qty); the last fill takes the remainder so the shares always
             # sum to the full premium.
             trade_qty_abs = (event.quantity or Decimal(0)).copy_abs()
-            expected_qty = adjustment_data["expected_stock_qty"]
             remaining_qty = adjustment_data["remaining_stock_qty"]
-            if expected_qty <= Decimal(0) or trade_qty_abs >= remaining_qty:
-                total_premium_eur = adjustment_data["premium_remaining_eur"]
-            else:
-                total_premium_eur = (
-                    adjustment_data["premium_eur"] * trade_qty_abs / expected_qty
-                )
+            total_premium_eur, premium_original_share = premium_share(
+                adjustment_data, trade_qty_abs)
             option_asset_from_adj = asset_resolver.get_asset_by_id(option_asset_id_from_adj)
             option_asset_symbol_for_log = "UNKNOWN_OPTION_SYMBOL"
             if option_asset_from_adj:
@@ -171,9 +167,14 @@ class TradeProcessor(EventProcessor):
                 adjusted_value_eur = original_net_value_eur + adjustment_amount
                 logger.info(f"  Original net value for {asset_symbol}: {original_net_value_eur:.4f} EUR. Adjusted value: {adjusted_value_eur:.4f} EUR.")
                 event.net_proceeds_or_cost_basis_eur = adjusted_value_eur
-                
+                # The same premium in the option's currency, for the lot's
+                # original cost (audit V10); calls add, puts subtract.
+                mark_premium_on_trade(
+                    event, adjustment_data,
+                    Decimal(1) if option_type_str == 'C' else Decimal(-1),
+                    total_premium_eur, premium_original_share)
+
                 if event.related_option_event_id in pending_adjustments:
-                    adjustment_data["premium_remaining_eur"] -= total_premium_eur
                     adjustment_data["remaining_stock_qty"] = max(
                         Decimal(0), remaining_qty - trade_qty_abs
                     )

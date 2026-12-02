@@ -218,8 +218,9 @@ class TestConfigDefaults:
     def test_the_advisors_defaults_are_the_shipped_ones(self):
         cfg = CzTaxConfig()
         assert cfg.currency_recognition is CzCurrencyRecognition.NARROW
-        # Repaying borrowed currency stays a disputed category of its own.
-        assert cfg.currency_short_fx_in_tax_base is False
+        # Repaying borrowed currency stays a disputed category of its own,
+        # always out of the base: there is no switch to pretend otherwise.
+        assert not hasattr(cfg, "currency_short_fx_in_tax_base")
         # Both blocking questions were answered on 2026-08-15, so the figures
         # now reach the base: settlement date, and netting floored at zero.
         assert cfg.currency_gains_in_tax_base is True

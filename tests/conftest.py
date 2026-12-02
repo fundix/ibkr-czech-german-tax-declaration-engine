@@ -52,6 +52,16 @@ def set_decimal_precision_session_wide():
 
 
 @pytest.fixture(autouse=True)
+def no_internet(monkeypatch):
+    """Refuse connections to other machines in every test (audit D01).
+
+    Loopback stays open. See ``tests/support/network_guard.py``.
+    """
+    from tests.support.network_guard import install
+    install(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
 def no_real_cnb_cache(monkeypatch):
     """Keep every test off the developer's real ČNB rate cache.
 

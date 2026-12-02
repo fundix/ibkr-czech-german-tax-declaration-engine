@@ -72,6 +72,10 @@ def main_application():
         else PairingMethod(cz_pairing_method)
     )
 
+    # Merged across years like the web app's: the currency FIFO measures a
+    # disposal against the rate the currency was acquired at (audit V19).
+    statement_of_funds = getattr(args, "statement_of_funds", None)
+
     def _run_pipeline_for(method: PairingMethod,
                           objective_converter=None) -> ProcessingOutput:
         return run_core_processing_pipeline(
@@ -87,6 +91,7 @@ def main_application():
             # optimal minimises the CZK base of one FX mode (see
             # run_cz_pairing_matrix); None = the EUR gain.
             pairing_objective_converter=objective_converter,
+            statement_of_funds_file_path=statement_of_funds,
         )
 
     _initial_objective = None
@@ -210,7 +215,8 @@ def main_application():
                 # Full FX-mode × pairing-method matrix; export the cheapest cell.
                 fx_modes = ["daily", "uniform"] if cz_fx_mode == "compare" else [cz_fx_mode]
                 matrix = run_cz_pairing_matrix(
-                    _run_pipeline_for, args.tax_year, fx_modes, ALL_METHODS
+                    _run_pipeline_for, args.tax_year, fx_modes, ALL_METHODS,
+                    statement_of_funds_path=statement_of_funds,
                 )
                 for line in matrix.render_lines():
                     print(line)
@@ -226,13 +232,17 @@ def main_application():
                     )
                 force_suffix = True
             elif cz_fx_mode == "compare":
-                comparison = run_cz_compare(processing_results, args.tax_year)
+                comparison = run_cz_compare(
+                    processing_results, args.tax_year,
+                    statement_of_funds_path=statement_of_funds)
                 for line in comparison.render_lines():
                     print(line)
                 cz_exports = [("daily", comparison.daily), ("uniform", comparison.uniform)]
                 force_suffix = True
             else:
-                result = run_cz_aggregation(processing_results, args.tax_year, cz_fx_mode)
+                result = run_cz_aggregation(
+                    processing_results, args.tax_year, cz_fx_mode,
+                    statement_of_funds_path=statement_of_funds)
                 if cz_pairing_method != "fifo":
                     cz_exports = [(f"{cz_fx_mode}.{cz_pairing_method}", result)]
                     force_suffix = True

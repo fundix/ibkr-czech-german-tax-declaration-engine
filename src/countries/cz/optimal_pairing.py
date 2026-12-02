@@ -38,6 +38,7 @@ from decimal import Decimal
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from src.countries.cz.config import CzTaxConfig
+from src.countries.cz.enums import category_requires_manual_review
 from src.countries.cz.time_test import time_test_exempt
 from src.domain.enums import RealizationType
 from src.domain.events import CorporateActionEvent, FinancialEvent
@@ -223,6 +224,47 @@ def _time_test_predicate(config: CzTaxConfig):
     return _exempt
 
 
+def _never_exempt(_lot: SupplyLot, _sale: SaleDemand) -> bool:
+    return False
+
+
+def _category_needs_review(rgls: List[RealizedGainLoss]) -> bool:
+    """Whether the evaluator puts every disposal of this asset on manual
+    review: a category that may not be a security at all."""
+    category = rgls[0].asset_category_at_realization
+    return category_requires_manual_review(getattr(category, "name", str(category)))
+
+
+def _price_as_filed(
+    arc_cost: Optional[Callable[[SupplyLot, SaleDemand], Optional[Decimal]]],
+    config: CzTaxConfig,
+    whole_asset_pending: bool,
+) -> Callable[[SupplyLot, SaleDemand], Optional[Decimal]]:
+    """Price a taxable arc as the filed base will count it (audit X23).
+
+    A disposal the time test leaves PENDING_MANUAL_REVIEW keeps a GAIN in
+    the base but not a LOSS (``loss_offsetting``: if the lot in fact passed
+    the test, the loss belongs to exempt income). Priced at its full loss,
+    a lot with an estimated date looked like the best lot to sell at a loss,
+    and optimal could file a higher base than FIFO. Pending is what
+    ``evaluate_time_test`` decides: an estimated acquisition or holding
+    start while the time test is on, or -- for every lot -- a category that
+    may not be a security (its disposals are never exempt either).
+    """
+    def _pending(lot: SupplyLot) -> bool:
+        if whole_asset_pending:
+            return True
+        return config.time_test_enabled and (lot.estimated or lot.holding_start_estimated)
+
+    def _arc(lot: SupplyLot, sale: SaleDemand) -> Optional[Decimal]:
+        cost = (arc_cost(lot, sale) if arc_cost is not None
+                else sale.unit_proceeds_eur - lot.unit_cost_eur)
+        if cost is not None and cost < ZERO and _pending(lot):
+            return ZERO
+        return cost
+    return _arc
+
+
 def _whole_lots(ledger) -> Optional[List[Any]]:
     """Every lot of the year at its full size: open part + consumed parts.
 
@@ -325,6 +367,7 @@ def _czk_arc_cost(fx, lots: List[Any], sales: List[Any]):
 
 def _rematch_from_journal(
     asset_id, rgls: List[RealizedGainLoss], ledger, exempt, classifier, fx,
+    price=None,
 ) -> Optional[Tuple[List[RealizedGainLoss], Dict[str, List[Tuple[str, Decimal]]]]]:
     """Re-match one asset from its ledger journal; None keeps FIFO."""
     sales = list(getattr(ledger, "tax_year_sales", []))
@@ -373,6 +416,8 @@ def _rematch_from_journal(
         ))
 
     arc_cost = _czk_arc_cost(fx, lots, sales) if fx is not None else None
+    if price is not None:
+        arc_cost = price(arc_cost)
     assignments = solve_optimal_matching(supplies, demands, exempt, arc_cost=arc_cost)
     if assignments is None:
         logger.info("Optimal pairing: asset %s not solvable — keeping FIFO.", asset_id)
@@ -466,9 +511,16 @@ def rematch_cz_optimal(
         if not _asset_eligible(rgls, asset_id, complex_ids):
             outcome.realized_gains_losses.extend(rgls)
             continue
+        review = _category_needs_review(rgls)
+        asset_exempt = _never_exempt if review else exempt
+
+        def price(arc_cost, _review=review):
+            return _price_as_filed(arc_cost, config, _review)
+
         ledger = fifo_ledgers.get(asset_id)
         if ledger is not None and getattr(ledger, "tax_year_sales", None):
-            done = _rematch_from_journal(asset_id, rgls, ledger, exempt, classifier, fx)
+            done = _rematch_from_journal(asset_id, rgls, ledger, asset_exempt,
+                                         classifier, fx, price=price)
             if done is None:
                 outcome.realized_gains_losses.extend(rgls)
                 continue
@@ -484,7 +536,8 @@ def rematch_cz_optimal(
         if supplies is None or demands is None:
             outcome.realized_gains_losses.extend(rgls)
             continue
-        assignments = solve_optimal_matching(supplies, demands, exempt)
+        assignments = solve_optimal_matching(supplies, demands, asset_exempt,
+                                             arc_cost=price(None))
         if assignments is None:
             logger.info(
                 "Optimal pairing: asset %s not solvable — keeping FIFO.", asset_id

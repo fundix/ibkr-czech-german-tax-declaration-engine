@@ -18,9 +18,13 @@ All figures are synthetic.
 import json
 from decimal import Decimal
 
-from fastapi.testclient import TestClient
+import pytest
 
-from src.webapp.app import create_app
+pytest.importorskip("fastapi")  # the web extra: skipped, not a collection error
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from src.webapp.app import create_app  # noqa: E402
 from tests.support.golden_fx import GoldenCnbProvider, GoldenEcbProvider
 from tests.test_audit_2026_11_fixes import _seed_synthetic_year, service  # noqa: F401
 from tests.test_mcp_server import _call, _payload, server  # noqa: F401
