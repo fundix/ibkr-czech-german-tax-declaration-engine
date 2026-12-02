@@ -16,6 +16,13 @@ from src.utils.type_utils import parse_ibkr_date
 
 logger = logging.getLogger(__name__)
 
+
+def _cash_boot_foreign(event: CorpActionMergerStock) -> Decimal:
+    """The cash a stock-for-stock merger pays on top of the shares (audit
+    X16): the disposing row's Proceeds, kept by the event factory as the
+    event's gross amount. Zero for a pure share exchange."""
+    return (event.gross_amount_foreign_currency or Decimal(0)).copy_abs()
+
 def _format_asset_info(asset_obj) -> str:
     """Helper to format asset information for logging."""
     if not asset_obj:
@@ -264,10 +271,24 @@ class MergerStockProcessor(EventProcessor):
                 "treatment is undecided — refusing rather than inventing one."
             )
 
+        # The cash paid on top of the shares is part of what was received for
+        # the old shares, so it is part of the disposal's proceeds (audit
+        # X16). It is not part of the new shares' cost: they cost their value.
+        cash_boot_eur = Decimal(0)
+        if _cash_boot_foreign(event) != Decimal(0):
+            if event.gross_amount_eur is None:
+                raise ValueError(
+                    f"Stock-for-stock merger '{key}': the cash part "
+                    f"({_cash_boot_foreign(event)} {event.local_currency or '?'}) "
+                    f"could not be converted to EUR for {event.event_date}."
+                )
+            cash_boot_eur = Decimal(str(event.gross_amount_eur)).copy_abs()
+
         realized, credited = ledger.realize_all_lots_for_merger(
             unit_value_eur=unit_value_eur,
             ratio=event.new_shares_received_per_old,
             merger_date=event.event_date,
+            cash_boot_eur=cash_boot_eur,
         )
 
         # The new shares start clean: their cost is what they were just valued
@@ -350,6 +371,18 @@ class MergerStockProcessor(EventProcessor):
         after the drain, and those roll the source ledger back.
         """
         self._guard_common(event, context, key, old_asset)
+
+        if _cash_boot_foreign(event) != Decimal(0):
+            # Deferral regimes give the cash part its own treatment (a
+            # §23b/§23c exchange limits it and taxes it apart); carrying the
+            # lots over while the money vanishes would understate the year.
+            raise ValueError(
+                f"Stock-for-stock merger '{key}' pays "
+                f"{_cash_boot_foreign(event)} {event.local_currency or ''} in cash "
+                "on top of the shares, and its regime carries the lots over. How "
+                "that cash is taxed under a deferral (§23b/§23c) is a question for "
+                "a tax advisor -- refusing rather than dropping it (audit X16)."
+            )
 
         ratio = event.new_shares_received_per_old
         ledger_for = context['ledger_for']

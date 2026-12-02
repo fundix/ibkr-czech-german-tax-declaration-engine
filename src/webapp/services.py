@@ -484,7 +484,14 @@ _ACCOUNT_COLUMNS = ("ClientAccountID", "AccountId", "AccountAlias")
 #     §16a total rounds each tax up on its own line (ř. 60 + ř. 74a), and the
 #     verdicts rank the tax each choice recommends paying. The form gained
 #     the variant-B lines and a §38v notice.
-_FINGERPRINT_VERSION = "v16"
+# v17: audit 2026-11, group F4. Optimal
+#     pairing prices a lot whose time test is left to review as the filed
+#     base counts it (its loss is dropped) and never exempts a category that
+#     may not be a security; the cash part of a stock-and-cash merger is part
+#     of the disposal's proceeds; a delivered lot's original-currency cost
+#     carries the option premium. Same statements, different figures
+#     wherever one of these applies.
+_FINGERPRINT_VERSION = "v17"
 
 
 def _code_fingerprint(root: Path) -> str:
@@ -815,6 +822,10 @@ class RunService:
         one per source file. Parsed as data they would reach the parsers —
         and corporate-action rows validate even with non-numeric decimals
         (safe_decimal -> 0), creating a phantom asset named "Symbol".
+
+        Years exported with different columns (a column added to the Flex
+        query later, e.g. Taxes) are joined by column name, see
+        ``_merge_by_column_names`` (audit W04).
         """
         sources = []
         for ds in self.list_years():
@@ -823,17 +834,25 @@ class RunService:
         if not sources:
             return None
 
+        loaded = []
+        for year, src in sources:
+            with open(src, encoding="utf-8-sig", newline="") as fh:
+                lines = fh.readlines()
+            if lines:
+                loaded.append((year, lines))
+        if len({lines[0].strip() for _year, lines in loaded}) > 1:
+            dropped, repeated_headers = self._merge_by_column_names(
+                slot, loaded, target, notes)
+            self._report_merge(slot, dropped, repeated_headers, notes)
+            return target
+
         header = None
         id_index: Optional[int] = None
         seen: set = set()
         dropped = 0
         repeated_headers = 0
         with open(target, "w", encoding="utf-8", newline="") as out:
-            for year, src in sources:
-                with open(src, encoding="utf-8-sig", newline="") as fh:
-                    lines = fh.readlines()
-                if not lines:
-                    continue
+            for year, lines in loaded:
                 if header is None:
                     header = lines[0].strip()
                     out.write(lines[0] if lines[0].endswith("\n") else lines[0] + "\n")
@@ -842,12 +861,6 @@ class RunService:
                         (columns.index(c) for c in self._DEDUP_ID_COLUMNS
                          if c in columns),
                         None,
-                    )
-                elif lines[0].strip() != header:
-                    raise ValueError(
-                        f"Soubor {src.name} pro rok {year} má jinou hlavičku než "
-                        f"předchozí roky — soubory nelze sloučit. Vygenerujte "
-                        f"všechny roky stejnou Flex Query šablonou."
                     )
                 for line in lines[1:]:
                     if not line.strip():
@@ -866,6 +879,83 @@ class RunService:
                             seen.add(key)
                     out.write(line if line.endswith("\n") else line + "\n")
 
+        self._report_merge(slot, dropped, repeated_headers, notes)
+        return target
+
+    def _merge_by_column_names(
+        self,
+        slot: str,
+        loaded: List[Tuple[int, List[str]]],
+        target: Path,
+        notes: Optional[List[str]],
+    ) -> Tuple[int, int]:
+        """Join year files whose headers differ, column by column name.
+
+        Adding a column to the Flex query (Taxes, say) changes the header of
+        every later year; demanding identical headers made every run of
+        those years fail (audit W04). The merged header is every column in
+        order of first appearance; a year without a column gets an empty
+        value there, which the parsers read as absent. Rows are written
+        fully quoted, like IBKR's own export.
+
+        A duplicate is a row whose TransactionID/ActionID and every column
+        that ALL the years share are identical -- a column one year lacks
+        cannot tell two copies of a trade apart. The earlier year's copy is
+        kept. Returns ``(dropped duplicates, dropped repeated headers)``.
+        """
+        parsed = []
+        columns: List[str] = []
+        for year, lines in loaded:
+            header_line = lines[0].strip()
+            names = next(csv.reader([header_line]), [])
+            for name in names:
+                if name not in columns:
+                    columns.append(name)
+            parsed.append((year, names, header_line, lines[1:]))
+        shared = [c for c in columns if all(c in names for _y, names, _h, _b in parsed)]
+        id_column = next((c for c in self._DEDUP_ID_COLUMNS if c in columns), None)
+
+        seen: set = set()
+        dropped = 0
+        repeated_headers = 0
+        missing: List[str] = []
+        with open(target, "w", encoding="utf-8", newline="") as out:
+            writer = csv.writer(out, quoting=csv.QUOTE_ALL, lineterminator="\n")
+            writer.writerow(columns)
+            for year, names, header_line, body in parsed:
+                absent = [c for c in columns if c not in names]
+                if absent:
+                    missing.append(f"{year}: {', '.join(absent)}")
+                for line in body:
+                    if not line.strip():
+                        continue
+                    if line.strip() == header_line:
+                        repeated_headers += 1
+                        continue
+                    row = dict(zip(names, next(csv.reader([line]), [])))
+                    row_id = row.get(id_column, "") if id_column else ""
+                    if row_id:
+                        key = (row_id, tuple(row.get(c, "") for c in shared))
+                        if key in seen:
+                            dropped += 1
+                            continue
+                        seen.add(key)
+                    writer.writerow([row.get(c, "") for c in columns])
+
+        note = (
+            f"Sloučení souborů ({settings.SLOT_LABELS[slot]}): roky mají různé "
+            f"sloupce, soubory jsou sloučeny podle názvů sloupců. Chybějící "
+            f"sloupce zůstaly prázdné ({'; '.join(missing)})."
+        )
+        logger.info(note)
+        if notes is not None:
+            notes.append(note)
+        return dropped, repeated_headers
+
+    @staticmethod
+    def _report_merge(slot: str, dropped: int, repeated_headers: int,
+                      notes: Optional[List[str]]) -> None:
+        """Log what a merge left out; a dropped duplicate is a run note."""
         if repeated_headers:
             logger.info(
                 "Sloučení souborů (%s): odstraněno %d opakovaných hlaviček "
@@ -881,7 +971,6 @@ class RunService:
             logger.warning(note)
             if notes is not None:
                 notes.append(note)
-        return target
 
     @staticmethod
     def _copy_csv(src: Path, target: Path) -> Path:

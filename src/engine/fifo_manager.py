@@ -55,8 +55,22 @@ def _original_cost_of_buy(trade_event) -> Tuple[Optional[Decimal], Optional[str]
       Adding it would silently mix two currencies into one figure; dropping it
       would produce a cost that disagrees with the EUR one by the fee. Neither is
       a number worth showing, so the lot reports no original cost and callers
-      fall back to EUR.
+      fall back to EUR;
+    * the EUR cost carries an exercise/assignment premium whose amount in the
+      trade's currency is unknown or in another currency (audit V10). Known,
+      it is added the way TradeProcessor added it in EUR.
     """
+    return _original_net_of_trade(trade_event, charges_sign=Decimal(1))
+
+
+def _original_proceeds_of_sale(trade_event) -> Tuple[Optional[Decimal], Optional[str]]:
+    """What a SELL brought in its own currency (gross less charges), or
+    ``(None, None)`` -- the sale-side twin of ``_original_cost_of_buy``."""
+    return _original_net_of_trade(trade_event, charges_sign=Decimal(-1))
+
+
+def _original_net_of_trade(trade_event, charges_sign: Decimal
+                           ) -> Tuple[Optional[Decimal], Optional[str]]:
     gross = getattr(trade_event, "gross_amount_foreign_currency", None)
     currency = getattr(trade_event, "local_currency", None)
     if gross is None or not currency:
@@ -69,7 +83,15 @@ def _original_cost_of_buy(trade_event) -> Tuple[Optional[Decimal], Optional[str]
 
     # The transaction tax is always in the trade's own currency.
     tax = getattr(trade_event, "transaction_tax_foreign", None) or Decimal(0)
-    return gross.copy_abs() + commission + tax, currency.upper()
+    total = gross.copy_abs() + charges_sign * (commission + tax)
+
+    if getattr(trade_event, "option_premium_applied", False):
+        premium = getattr(trade_event, "option_premium_original", None)
+        premium_currency = getattr(trade_event, "option_premium_currency", None)
+        if premium is None or (premium_currency or "").upper() != currency.upper():
+            return None, None
+        total += premium
+    return total, currency.upper()
 
 
 def proceeds_before_sale_costs_eur(trade_event) -> Optional[Decimal]:
@@ -500,7 +522,27 @@ class ShortFifoLot:
     # snapshot or carried-over lot.
     unit_proceeds_before_costs_eur: Optional[Decimal] = None
 
+    # What the short sale brought in the currency it was made in -- the twin
+    # of FifoLot.total_cost_original, for display only. A written option's
+    # premium reaches the shares delivered on assignment through it, so the
+    # share lot's original cost carries the premium as its EUR cost does
+    # (audit V10). None wherever no single original amount exists.
+    total_sale_proceeds_original: Optional[Decimal] = None
+    proceeds_currency: Optional[str] = None
+
+    def rescaled_original(self, new_quantity: Decimal) -> Optional[Decimal]:
+        """The original total belonging to ``new_quantity`` of this lot."""
+        if self.total_sale_proceeds_original is None or not self.quantity_shorted:
+            return None
+        return self.total_sale_proceeds_original * (new_quantity / self.quantity_shorted)
+
     def __post_init__(self):
+        if (self.total_sale_proceeds_original is not None) != bool(self.proceeds_currency):
+            raise ValueError(
+                "ShortFifoLot.total_sale_proceeds_original and proceeds_currency "
+                f"must be set together — got {self.total_sale_proceeds_original!r} / "
+                f"{self.proceeds_currency!r}."
+            )
         if str(self.source_transaction_id).startswith(SOY_FALLBACK_PREFIX):
             self.opening_date_estimated = True
         if not isinstance(self.quantity_shorted, Decimal) or not self.quantity_shorted.is_finite() or self.quantity_shorted <= Decimal(0):
@@ -562,6 +604,10 @@ class ConsumedLotDetail:
     value_per_unit_eur: Decimal # Cost basis per unit for long, proceeds per unit for short
     original_lot_date: str # Acquisition date for long, opening date for short
     original_lot_source_tx_id: str
+    # The same value per unit in the lot's own currency, display only; None
+    # when the lot carries no original amount (audit V10).
+    value_per_unit_original: Optional[Decimal] = None
+    original_currency: Optional[str] = None
 
 
 class FifoLedger:
@@ -850,12 +896,15 @@ class FifoLedger:
                     for lot in short_lots_source:
                         if qty_to_assign <= Decimal(0): break
                         qty_from_this_lot = min(lot.quantity_shorted, qty_to_assign)
+                        original = lot.rescaled_original(qty_from_this_lot)
                         final_short_lot = ShortFifoLot(
                             opening_date=lot.opening_date, quantity_shorted=qty_from_this_lot,
                             unit_sale_proceeds_eur=lot.unit_sale_proceeds_eur, # Renamed
                             total_sale_proceeds_eur=self.ctx.multiply(qty_from_this_lot, lot.unit_sale_proceeds_eur), # Renamed
                             source_transaction_id=lot.source_transaction_id,
                             unit_proceeds_before_costs_eur=lot.unit_proceeds_before_costs_eur,
+                            total_sale_proceeds_original=original,
+                            proceeds_currency=lot.proceeds_currency if original is not None else None,
                         )
                         self.short_lots.append(final_short_lot)
                         qty_to_assign -= qty_from_this_lot
@@ -1311,6 +1360,8 @@ class FifoLedger:
                         else self.ctx.divide(
                             self.ctx.multiply(lot.unit_proceeds_before_costs_eur,
                                               lot.quantity_shorted), new_qty)),
+                    total_sale_proceeds_original=lot.total_sale_proceeds_original,
+                    proceeds_currency=lot.proceeds_currency,
                 ))
 
         # COMMIT — cannot fail.
@@ -1331,6 +1382,7 @@ class FifoLedger:
         unit_value_eur: Decimal,
         ratio: Decimal,
         merger_date: str,
+        cash_boot_eur: Decimal = Decimal(0),
     ) -> Tuple[List[RealizedGainLoss], List[Decimal]]:
         """Close every long lot against the consideration's fair value.
 
@@ -1344,12 +1396,29 @@ class FifoLedger:
         allocation as the carry-over path so the credited total is exact and
         whole.
 
+        *cash_boot_eur* is the cash paid on top of the shares, in total (audit
+        X16). It is split over the lots by quantity -- the same amount per old
+        share -- the last lot taking the remainder, so the parts add up to it
+        exactly, and added to each lot's proceeds.
+
         Returns ``(realized, credited_quantities)`` — the caller needs the
         second to open the replacement lots, and recomputing the allocation
         there would be a second chance to disagree.
         """
         if not self.lots:
             return [], []
+
+        total_old = sum((lot.quantity for lot in self.lots), Decimal(0))
+        boot_parts: List[Decimal] = []
+        boot_left = cash_boot_eur
+        for index, lot in enumerate(self.lots):
+            if index == len(self.lots) - 1:
+                part = boot_left
+            else:
+                part = self.ctx.divide(self.ctx.multiply(cash_boot_eur, lot.quantity),
+                                       total_old)
+            boot_parts.append(part)
+            boot_left = self.ctx.subtract(boot_left, part)
 
         credited = _allocate_rescaled_quantities(
             [lot.quantity for lot in self.lots],
@@ -1363,8 +1432,8 @@ class FifoLedger:
 
         realized: List[RealizedGainLoss] = []
         real_date_obj = parse_ibkr_date(merger_date)
-        for lot, new_qty in zip(self.lots, credited):
-            proceeds = self.ctx.multiply(new_qty, unit_value_eur)
+        for lot, new_qty, boot_part in zip(self.lots, credited, boot_parts):
+            proceeds = self.ctx.add(self.ctx.multiply(new_qty, unit_value_eur), boot_part)
             cost = lot.total_cost_basis_eur
             hps_date_obj = parse_ibkr_date(lot.holding_period_start)
             holding_period_days: Optional[int] = None
@@ -1575,6 +1644,7 @@ class FifoLedger:
             return
         sale_proceeds_eur_per_unit = self.ctx.divide(total_sale_proceeds_eur, lot_qty_shorted_contracts_or_units)
         before_costs = proceeds_before_sale_costs_eur(trade_event)
+        original_total, original_currency = _original_proceeds_of_sale(trade_event)
 
         new_short_lot = ShortFifoLot(
             opening_date=trade_event.event_date, quantity_shorted=lot_qty_shorted_contracts_or_units,
@@ -1584,6 +1654,8 @@ class FifoLedger:
             unit_proceeds_before_costs_eur=(
                 None if before_costs is None
                 else self.ctx.divide(before_costs, lot_qty_shorted_contracts_or_units)),
+            total_sale_proceeds_original=original_total,
+            proceeds_currency=original_currency,
         )
         self.short_lots.append(new_short_lot)
         self.short_lots.sort(key=lambda lot: (parse_ibkr_date(lot.opening_date) or datetime.min.date(), numeric_tx_sort_key(lot.source_transaction_id)))
@@ -1929,7 +2001,9 @@ class FifoLedger:
                 short_lots_to_remove_indices.append(i)
             else:
                 quantity_covered_from_this_lot = quantity_remaining_to_realize
-                current_short_lot.quantity_shorted = self.ctx.subtract(current_short_lot.quantity_shorted, quantity_covered_from_this_lot)
+                remaining_short = self.ctx.subtract(current_short_lot.quantity_shorted, quantity_covered_from_this_lot)
+                current_short_lot.total_sale_proceeds_original = current_short_lot.rescaled_original(remaining_short)
+                current_short_lot.quantity_shorted = remaining_short
                 current_short_lot.total_sale_proceeds_eur = self.ctx.multiply(current_short_lot.quantity_shorted, current_short_lot.unit_sale_proceeds_eur) # Renamed
 
             quantity_remaining_to_realize = self.ctx.subtract(quantity_remaining_to_realize, quantity_covered_from_this_lot)
@@ -2251,11 +2325,16 @@ class FifoLedger:
                 current_lot.total_cost_basis_eur = self.ctx.multiply(current_lot.quantity, current_lot.unit_cost_basis_eur) # Renamed
                 logger.debug(f"  Partially consuming long option lot (Src: {current_lot.source_transaction_id}, Acq: {current_lot.acquisition_date}) Qty Contracts: {qty_consumed_from_this_lot}. Remaining Qty Contracts: {current_lot.quantity}")
 
+            # The unit original survives a partial consumption unchanged: the
+            # total and the quantity were rescaled together above.
+            unit_original = current_lot.unit_cost_original
             consumed_lot_details.append(ConsumedLotDetail(
                 consumed_quantity=qty_consumed_from_this_lot,
                 value_per_unit_eur=current_lot.unit_cost_basis_eur, # Renamed
                 original_lot_date=current_lot.acquisition_date,
-                original_lot_source_tx_id=current_lot.source_transaction_id
+                original_lot_source_tx_id=current_lot.source_transaction_id,
+                value_per_unit_original=unit_original,
+                original_currency=current_lot.cost_currency if unit_original is not None else None,
             ))
             quantity_remaining_to_consume = self.ctx.subtract(quantity_remaining_to_consume, qty_consumed_from_this_lot)
 
@@ -2294,6 +2373,8 @@ class FifoLedger:
         for i, current_short_lot in enumerate(self.short_lots):
             if quantity_remaining_to_consume <= Decimal(0): break
             qty_available_in_lot = current_short_lot.quantity_shorted
+            # Per contract, before a partial consumption shrinks the lot.
+            unit_original = current_short_lot.rescaled_original(Decimal(1))
 
             qty_consumed_from_this_lot: Decimal
             if qty_available_in_lot <= quantity_remaining_to_consume:
@@ -2302,7 +2383,9 @@ class FifoLedger:
                 logger.debug(f"  Fully consuming short option lot (Src: {current_short_lot.source_transaction_id}, Open: {current_short_lot.opening_date}) Qty Contracts: {qty_consumed_from_this_lot}")
             else:
                 qty_consumed_from_this_lot = quantity_remaining_to_consume
-                current_short_lot.quantity_shorted = self.ctx.subtract(current_short_lot.quantity_shorted, qty_consumed_from_this_lot)
+                remaining_short = self.ctx.subtract(current_short_lot.quantity_shorted, qty_consumed_from_this_lot)
+                current_short_lot.total_sale_proceeds_original = current_short_lot.rescaled_original(remaining_short)
+                current_short_lot.quantity_shorted = remaining_short
                 current_short_lot.total_sale_proceeds_eur = self.ctx.multiply(current_short_lot.quantity_shorted, current_short_lot.unit_sale_proceeds_eur) # Renamed
                 logger.debug(f"  Partially consuming short option lot (Src: {current_short_lot.source_transaction_id}, Open: {current_short_lot.opening_date}) Qty Contracts: {qty_consumed_from_this_lot}. Remaining Qty Contracts: {current_short_lot.quantity_shorted}")
 
@@ -2310,7 +2393,10 @@ class FifoLedger:
                 consumed_quantity=qty_consumed_from_this_lot,
                 value_per_unit_eur=current_short_lot.unit_sale_proceeds_eur, # Renamed
                 original_lot_date=current_short_lot.opening_date,
-                original_lot_source_tx_id=current_short_lot.source_transaction_id
+                original_lot_source_tx_id=current_short_lot.source_transaction_id,
+                value_per_unit_original=unit_original,
+                original_currency=(current_short_lot.proceeds_currency
+                                   if unit_original is not None else None),
             ))
             quantity_remaining_to_consume = self.ctx.subtract(quantity_remaining_to_consume, qty_consumed_from_this_lot)
 

@@ -20,14 +20,17 @@ from datetime import date
 
 import pytest
 import requests
-from fastapi.testclient import TestClient
 
-import src.config as config
-from src.utils.cnb_exchange_rate_provider import CNBExchangeRateProvider
-from src.webapp import ibkr_flex
-from src.webapp.app import create_app
-from src.webapp.ibkr_flex import FlexFetchError
-from src.webapp.services import RunService, VALUATION_FORMULA_VERSION
+pytest.importorskip("fastapi")  # the web extra: skipped, not a collection error
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+import src.config as config  # noqa: E402
+from src.utils.cnb_exchange_rate_provider import CNBExchangeRateProvider  # noqa: E402
+from src.webapp import ibkr_flex  # noqa: E402
+from src.webapp.app import create_app  # noqa: E402
+from src.webapp.ibkr_flex import FlexFetchError  # noqa: E402
+from src.webapp.services import RunService, VALUATION_FORMULA_VERSION  # noqa: E402
 
 TRADES_HEADER = b"CurrencyPrimary,AssetClass,Symbol,Description,TradeDate,Quantity,TradePrice\n"
 TRADES = TRADES_HEADER + b"USD,STK,SYNA,SYNTHETIC ALPHA INC,2025-01-15,10,10\n"

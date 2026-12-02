@@ -356,6 +356,7 @@ def run_cz_pairing_matrix(
     fx_modes: Sequence[str] = ("daily", "uniform"),
     pairing_methods: Sequence[PairingMethod] = ALL_METHODS,
     fx_providers: Optional[Dict[str, Any]] = None,
+    statement_of_funds_path: "str | None" = None,
 ) -> CzPairingComparison:
     """Score the full FX-mode × pairing-method grid and return the comparison.
 
@@ -366,7 +367,8 @@ def run_cz_pairing_matrix(
     requested FX mode -- except ``optimal``, whose pairing minimises the CZK
     base of one FX mode: it is run once per mode, with that mode's converter
     (audit W06). Every cell is a real aggregation run, so the reported
-    figures are exact. ``fx_providers`` overrides a mode's rate provider.
+    figures are exact. ``fx_providers`` overrides a mode's rate provider;
+    ``statement_of_funds_path`` reaches every cell, as in ``run_cz_aggregation``.
     """
     fx_providers = fx_providers or {}
     grid: dict = {}
@@ -376,12 +378,14 @@ def run_cz_pairing_matrix(
                 _cfg, provider, converter = cz_fx_setup(fx, fx_providers.get(fx))
                 processing = run_pipeline_for_method(method, objective_converter=converter)
                 grid[(fx, method.value)] = run_cz_aggregation(
-                    processing, tax_year, fx, fx_provider=provider)
+                    processing, tax_year, fx, fx_provider=provider,
+                    statement_of_funds_path=statement_of_funds_path)
             continue
         processing = run_pipeline_for_method(method)
         for fx in fx_modes:
             grid[(fx, method.value)] = run_cz_aggregation(
-                processing, tax_year, fx, fx_provider=fx_providers.get(fx))
+                processing, tax_year, fx, fx_provider=fx_providers.get(fx),
+                statement_of_funds_path=statement_of_funds_path)
     return CzPairingComparison(
         grid=grid,
         fx_modes=list(fx_modes),

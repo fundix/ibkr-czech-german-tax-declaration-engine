@@ -42,8 +42,9 @@ class CzTaxConfig:
     currency_recognition: CzCurrencyRecognition = CzCurrencyRecognition.NARROW
     # Repaying borrowed currency realises a mirrored result whose treatment is
     # unsettled for an individual, so it is computed and reported but kept out
-    # of the base. Its losses are never netted against long gains either way.
-    currency_short_fx_in_tax_base: bool = False
+    # of the base -- always: there is deliberately no switch for it. A flag
+    # that nothing read used to sit here and would have done nothing if
+    # turned on (audit X13). Its losses are never netted against long gains.
     # Both blocking questions were answered on 2026-08-15, so the computed
     # figures now reach the tax base: losses net against gains inside the kind
     # and the result floors at zero (§10 odst. 4 and 5 — an FX loss is an

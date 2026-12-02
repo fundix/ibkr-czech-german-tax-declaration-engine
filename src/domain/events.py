@@ -108,6 +108,15 @@ class TradeEvent(FinancialEvent):
         self.transaction_tax_eur = transaction_tax_eur
         self.net_proceeds_or_cost_basis_eur = net_proceeds_or_cost_basis_eur
         self.related_option_event_id = related_option_event_id
+        # Set when an exercise/assignment premium was folded into
+        # net_proceeds_or_cost_basis_eur: the same premium in the option's
+        # own currency, signed as it was applied (+ raises a buy's cost or a
+        # sale's proceeds). None with the flag set means that amount is not
+        # known, and a lot built from this trade then shows no original cost
+        # rather than one that disagrees with its EUR cost (audit V10).
+        self.option_premium_applied = False
+        self.option_premium_original: Optional[Decimal] = None
+        self.option_premium_currency: Optional[str] = None
 
     def __post_init__(self):
         super().__post_init__()

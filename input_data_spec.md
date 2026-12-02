@@ -128,6 +128,7 @@
 - **Associated Pydantic Model:** `RawStatementOfFundsRecord`
 - **Parser:** `src/parsers/statement_of_funds_parser.py` — standalone, like `positions_parser`; readable without running the engine
 - **Flex setup:** Query 5 in [docs/ibkr-flex-query-setup.md](docs/ibkr-flex-query-setup.md)
+- **CLI:** `--statement-of-funds FILE` (the web app finds it in the dataset)
 
 The per-currency cash ledger, and the **only** statement that carries cash
 balances at all — `positions_end_of_year.csv` holds STK and OPT only. It exists

@@ -33,9 +33,21 @@ SYNTHETIC_MAP = {
 }
 
 
+def offline_quotes(data_dir: Path):
+    """A quote service that never leaves the machine: no price for anything.
+
+    The default one asks Yahoo Finance; a test using it depended on the
+    network and was slow or failed offline (audit D01).
+    """
+    from src.webapp.quotes import QuoteService
+    return QuoteService(fetcher=lambda _symbol: None,
+                        overrides_path=data_dir / "symbol_map.json")
+
+
 @pytest.fixture
 def service(tmp_path):
-    svc = RunService(data_dir=tmp_path / "data", runs_dir=tmp_path / "runs")
+    svc = RunService(data_dir=tmp_path / "data", runs_dir=tmp_path / "runs",
+                     quote_service=offline_quotes(tmp_path / "data"))
     yield svc
     svc.runner.shutdown(wait=False)
 
@@ -108,13 +120,16 @@ class TestInputAssembly:
         lines = merged.read_text().splitlines()
         assert lines == ['"H1","H2"', '"r2024","x"', '"r2025","x"']
 
-    def test_merge_rejects_mismatched_headers(self, service, tmp_path):
+    def test_merge_joins_mismatched_headers_by_name(self, service, tmp_path):
+        """Audit W04: a column added in a later year no longer fails the
+        merge; each year's values land under their own column name."""
         for year, header in ((2024, '"A","B"'), (2025, '"A","C"')):
             d = service.data_dir / str(year)
             d.mkdir(parents=True)
             (d / "trades.csv").write_text(f"{header}\n1,2\n")
-        with pytest.raises(ValueError, match="hlavičku"):
-            service._merge_years("trades", 2025, tmp_path / "merged.csv")
+        merged = service._merge_years("trades", 2025, tmp_path / "merged.csv")
+        assert merged.read_text().splitlines() == [
+            '"A","B","C"', '"1","2",""', '"1","","2"']
 
     def test_merge_drops_duplicate_transaction_ids(self, service, tmp_path):
         """Overlapping Flex query periods export the same trades into two

@@ -20,23 +20,74 @@ from src.utils.type_utils import parse_ibkr_date # For holding period calculatio
 logger = logging.getLogger(__name__)
 
 
-def _make_pending_adjustment(premium_eur: Decimal, event, option_asset: Option) -> Dict[str, Any]:
+def _premium_original(details: Optional[List[ConsumedLotDetail]]
+                      ) -> Tuple[Optional[Decimal], Optional[str]]:
+    """The premium in the option's own currency, or ``(None, None)`` when a
+    consumed lot carries no original amount or the lots disagree on it."""
+    if not details:
+        return None, None
+    currencies = {d.original_currency for d in details}
+    if any(d.value_per_unit_original is None for d in details) or len(currencies) != 1:
+        return None, None
+    total = sum((d.consumed_quantity * d.value_per_unit_original for d in details),
+                Decimal(0))
+    return total, currencies.pop()
+
+
+def _make_pending_adjustment(premium_eur: Decimal, event, option_asset: Option,
+                             details: Optional[List[ConsumedLotDetail]] = None,
+                             ) -> Dict[str, Any]:
     """Pending premium adjustment for the delivery stock trade(s).
 
     Carries the expected/remaining stock quantity so the premium can be
     allocated PRO-RATA when the delivery arrives in multiple partial fills
-    (the linker links each fill to this same option event).
+    (the linker links each fill to this same option event). *details* (the
+    consumed option lots) give the same premium in the option's currency, so
+    the share lot's original cost can carry it too (audit V10).
     """
     multiplier = option_asset.multiplier if option_asset.multiplier else Decimal("100")
     expected_stock_qty = (event.quantity_contracts * multiplier).copy_abs()
+    premium_original, premium_currency = _premium_original(details)
     return {
         "premium_eur": premium_eur,
         "premium_remaining_eur": premium_eur,
+        "premium_original": premium_original,
+        "premium_original_remaining": premium_original,
+        "premium_currency": premium_currency,
         "option_asset_id": event.asset_internal_id,
         "option_type": option_asset.option_type,
         "expected_stock_qty": expected_stock_qty,
         "remaining_stock_qty": expected_stock_qty,
     }
+
+
+def premium_share(adjustment: Dict[str, Any], trade_qty_abs: Decimal
+                  ) -> Tuple[Decimal, Optional[Decimal]]:
+    """The part of a pending premium one delivery fill takes: premium x
+    (fill qty / expected qty), the last fill the remainder -- in EUR and in
+    the option's own currency (None when that is unknown)."""
+    expected = adjustment["expected_stock_qty"]
+    remaining = adjustment["remaining_stock_qty"]
+    original = adjustment.get("premium_original")
+    if expected <= Decimal(0) or trade_qty_abs >= remaining:
+        return (adjustment["premium_remaining_eur"],
+                adjustment.get("premium_original_remaining"))
+    return (adjustment["premium_eur"] * trade_qty_abs / expected,
+            original * trade_qty_abs / expected if original is not None else None)
+
+
+def mark_premium_on_trade(event, adjustment: Dict[str, Any], sign: Decimal,
+                          share_eur: Decimal, share_original: Optional[Decimal]) -> None:
+    """Record on the delivery trade the premium share just folded into its
+    EUR value, and take that share off what the adjustment still holds."""
+    event.option_premium_applied = True
+    event.option_premium_original = (sign * share_original
+                                     if share_original is not None else None)
+    event.option_premium_currency = (adjustment.get("premium_currency")
+                                     if share_original is not None else None)
+    adjustment["premium_remaining_eur"] -= share_eur
+    if share_original is not None and adjustment.get("premium_original_remaining") is not None:
+        adjustment["premium_original_remaining"] -= share_original
 
 
 def _has_delivery(event: OptionLifecycleEvent, context: Dict[str, Any]) -> bool:
@@ -171,7 +222,7 @@ class OptionExerciseProcessor(EventProcessor):
             logger.debug(f"  Total premium paid (cost) for exercised option {option_asset.get_classification_key()}: {total_premium_paid_eur} EUR from {len(consumed_lot_details)} consumed lot details.")
 
             pending_adjustments[event.event_id] = _make_pending_adjustment(
-                total_premium_paid_eur, event, option_asset
+                total_premium_paid_eur, event, option_asset, consumed_lot_details
             )
             logger.info(f"  Stored pending adjustment for stock trade linked to exercise event {event.event_id}. "
                         f"Total Premium Paid (Cost): {total_premium_paid_eur} EUR, Option Type: {option_asset.option_type}")
@@ -232,7 +283,7 @@ class OptionAssignmentProcessor(EventProcessor):
             logger.debug(f"  Total premium received (proceeds) for assigned option {option_asset.get_classification_key()}: {total_premium_received_eur} EUR from {len(consumed_lot_details)} consumed lot details.")
 
             pending_adjustments[event.event_id] = _make_pending_adjustment(
-                total_premium_received_eur, event, option_asset
+                total_premium_received_eur, event, option_asset, consumed_lot_details
             )
             logger.info(f"  Stored pending adjustment for stock trade linked to assignment event {event.event_id}. "
                         f"Total Premium Received (Proceeds): {total_premium_received_eur} EUR, Option Type: {option_asset.option_type}")

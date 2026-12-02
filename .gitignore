@@ -80,8 +80,8 @@ target/
 # Jupyter Notebook
 .ipynb_checkpoints
 
-# pyenv
-.python-version
+# pyenv / uv: .python-version is tracked on purpose -- it pins the Python
+# the project .venv is built on (audit D07).
 
 # celery beat schedule file
 celerybeat-schedule

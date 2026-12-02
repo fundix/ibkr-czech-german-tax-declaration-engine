@@ -1,5 +1,6 @@
 # src/cli.py
 import argparse
+import os
 import src.config as config # For default paths and settings
 from src.countries.registry import available_countries
 
@@ -29,6 +30,14 @@ def parse_arguments():
     parser.add_argument("--pos_start", default=config.POSITIONS_START_FILE_PATH, help="Path to start of year positions CSV file.")
     parser.add_argument("--pos_end", default=config.POSITIONS_END_FILE_PATH, help="Path to end of year positions CSV file.")
     parser.add_argument("--corp_actions", default=config.CORPORATE_ACTIONS_FILE_PATH, help="Path to corporate actions CSV file.")
+    parser.add_argument(
+        "--statement-of-funds", dest="statement_of_funds", metavar="FILE",
+        default=getattr(config, "STATEMENT_OF_FUNDS_FILE_PATH", None),
+        help="Path to the Statement of Funds CSV (optional; covering every year "
+             "up to the tax year). With it the CZ run values currency disposals "
+             "(§10 FX gain) and fills in a market's transaction tax when the "
+             "Trades file has no Taxes column; without it neither happens.",
+    )
 
     # Operational modes
     parser.add_argument("--interactive", action="store_true", default=None, help="Enable interactive asset classification. Overrides config if set.")
@@ -65,6 +74,11 @@ def parse_arguments():
     )
 
     args = parser.parse_args()
+
+    if args.statement_of_funds and not os.path.isfile(args.statement_of_funds):
+        # The pipeline skips a path that does not exist; for a path the user
+        # typed, that would silently drop the FX gain and the trade taxes.
+        parser.error(f"--statement-of-funds: file not found: {args.statement_of_funds}")
 
     # Handle the tri-state for args.interactive:
     # If neither --interactive nor --no-interactive is specified, args.interactive will be None.

@@ -34,3 +34,11 @@ dev = [
     "pyyaml",
     "httpx2",  # starlette TestClient backend (route tests)
 ]
+
+[tool.uv]
+# The project .venv runs on a Python that uv itself installed, at the version
+# pinned in .python-version. A Homebrew/system Python is upgraded (and its
+# old version deleted) behind uv's back: uv then rebuilt .venv on whatever
+# version it found, while a running instance kept going on the deleted one
+# (audit D07). uv never removes an interpreter it manages on its own.
+python-preference = "only-managed"
