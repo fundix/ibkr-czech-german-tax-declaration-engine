@@ -480,17 +480,17 @@ class TestVerifiedDefaultTreatyCaps:
         assert cfg.country_credit_caps["HK"] == Decimal("0.05")   # 49/2012 Sb.m.s.
 
     def test_swedish_dividend_credit_capped_at_treaty_10_not_withheld_30(self):
-        """The real EVO case. Sweden's domestic kupongskatt is 30 % and relief
+        """A Swedish payer. Sweden's domestic kupongskatt is 30 % and relief
         at source is usually not applied to a Czech retail holder, so the
         statement shows 30 % while only 10 % is creditable — the 20-point
-        excess is reclaimed from Skatteverket. On the 2025 book this moved the
-        credit from 209.33 to 139.55 CZK.
+        excess is reclaimed from Skatteverket. On 1000 CZK gross this moves
+        the credit from 150.00 (the old 15 % default) to 100.00 CZK.
         """
         cfg = CzTaxConfig()
-        items = [_div(Decimal("1395.52"), wht_czk=Decimal("418.66"),
+        items = [_div(Decimal("1000.00"), wht_czk=Decimal("300.00"),
                       source_country="SE")]
         summary = evaluate_foreign_tax_credit(items, cfg, has_fx=True)
 
-        assert summary.foreign_tax_creditable_total_czk == Decimal("139.55")
-        assert summary.per_country["SE"].non_creditable_czk == Decimal("279.11")
+        assert summary.foreign_tax_creditable_total_czk == Decimal("100.00")
+        assert summary.per_country["SE"].non_creditable_czk == Decimal("200.00")
         assert summary.records[0].cap_rate_defaulted is False

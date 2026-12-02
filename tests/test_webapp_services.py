@@ -459,47 +459,47 @@ def _sim_position():
 
 
 def _long_option():
-    """A bought call, numbers lifted from the real 2026 book.
+    """A bought call, synthetic numbers in the shape IBKR reports.
 
-    ``SOFI 280616C00018000``: 1 contract, 31 Dec mark 6.7047 per underlying
-    share, FIFO cost 467.04 EUR *per contract*. Its ``eoy_position_value`` in
-    the snapshot is 670.47 — price x multiplier — which is what the valuation
+    ``SYNO 281215C00020000``: 1 contract, 31 Dec mark 5.25 per underlying
+    share, FIFO cost 380.00 EUR *per contract*. Its ``eoy_position_value`` in
+    the snapshot is 525.00 — price x multiplier — which is what the valuation
     has to reproduce.
     """
     return {
-        "symbol": "SOFI  280616C00018000", "description": "SOFI 18 CALL",
+        "symbol": "SYNO  281215C00020000", "description": "SYNO 20 CALL",
         "category": "OPTION", "time_test_applicable": False,
         "quantity_long": "1", "quantity_short": "0", "multiplier": 100,
-        "eoy_currency": "USD", "eoy_market_price": "6.7047",
-        "eoy_position_value": "670.47", "total_cost_eur": "467.04",
-        "lots": [{"acquisition_date": "2025-03-03", "quantity": "1",
-                  "unit_cost_eur": "467.04", "acquisition_estimated": False,
+        "eoy_currency": "USD", "eoy_market_price": "5.25",
+        "eoy_position_value": "525.00", "total_cost_eur": "380.00",
+        "lots": [{"acquisition_date": "2025-03-10", "quantity": "1",
+                  "unit_cost_eur": "380.00", "acquisition_estimated": False,
                   "time_test_deadline": None}],
         "short_lots": [],
     }
 
 
 def _short_option():
-    """A written put — the liability side, also from the real 2026 book.
+    """A written put — the liability side, synthetic as well.
 
-    ``SOFI 280616P00015000``: 4 contracts written for 1460.11 EUR of premium,
-    now marked at 3.4756 per share. IBKR carries it as ``eoy_position_value``
-    -1390.24, and buying it back cheaper than it was sold is a GAIN.
+    ``SYNO 281215P00010000``: 4 contracts written for 1200.00 EUR of premium,
+    now marked at 2.50 per share. IBKR carries it as ``eoy_position_value``
+    -1000.00, and buying it back cheaper than it was sold is a GAIN.
     """
     return {
-        "symbol": "SOFI  280616P00015000", "description": "SOFI 15 PUT",
+        "symbol": "SYNO  281215P00010000", "description": "SYNO 10 PUT",
         "category": "OPTION", "time_test_applicable": False,
         "quantity_long": "0", "quantity_short": "4", "multiplier": 100,
-        "eoy_currency": "USD", "eoy_market_price": "3.4756",
-        "eoy_position_value": "-1390.24", "total_cost_eur": "0",
+        "eoy_currency": "USD", "eoy_market_price": "2.50",
+        "eoy_position_value": "-1000.00", "total_cost_eur": "0",
         "lots": [],
-        "short_lots": [{"opening_date": "2025-05-05", "quantity": "4",
-                        "unit_proceeds_eur": "365.02",
-                        "total_proceeds_eur": "1460.11"}],
+        "short_lots": [{"opening_date": "2025-05-12", "quantity": "4",
+                        "unit_proceeds_eur": "300.00",
+                        "total_proceeds_eur": "1200.00"}],
     }
 
 
-def _result_with_proceeds(existing="715704.73"):
+def _result_with_proceeds(existing="700000.00"):
     return {"sections": {"cz_10_summary": {"line_items": {
         "annual_limit_eligible_proceeds_czk": existing,
         "annual_limit_threshold_czk": "100000.00",
@@ -565,14 +565,14 @@ class TestSimulator:
 
     def test_option_proceeds_carry_the_contract_multiplier(self, stub_service):
         """Cost per contract vs price per share — the simulator reported a
-        467 EUR loss on a contract actually worth 670 USD."""
+        ~380 EUR loss on a contract actually worth 525 USD."""
         sim = stub_service._compute_simulation(
             _long_option(), Decimal("1"), None, _result_with_proceeds()
         )
         assert sim["price_source"] == "eoy"        # no chain data for options
-        assert sim["proceeds_czk"] == Decimal("13409.40")   # 6.7047 x100 x20
-        assert sim["taxable_gain_czk"] == Decimal("1733.40")
-        assert sim["estimated_tax_czk"] == Decimal("260.01")
+        assert sim["proceeds_czk"] == Decimal("10500.00")   # 5.25 x100 x20
+        assert sim["taxable_gain_czk"] == Decimal("1000.00")  # - 380 EUR x25
+        assert sim["estimated_tax_czk"] == Decimal("150.00")
 
     def test_option_without_multiplier_refuses_to_simulate(self, stub_service):
         pos = _long_option()
@@ -770,7 +770,7 @@ class TestLivePortfolio:
         live view must read THAT file, not the dataset directory, so a
         re-run of an older year values the cash it actually had.
 
-        Fixture closes: USD -1417.08947 (x20), EUR 397 (x25), CZK -402.37994,
+        Fixture closes: USD -1407.08947 (x20), EUR 397 (x25), CZK -402.37994,
         GBP 150 and CHF 0 — the stub has no GBP/CHF rate."""
         run_dir = stub_service.runs_dir / "2026-x"
         (run_dir / "inputs").mkdir(parents=True)
@@ -779,8 +779,8 @@ class TestLivePortfolio:
         dump_json(self._pf(), run_dir / "portfolio.json")
         live = stub_service.get_live_portfolio("2026-x")
         assert live["cash_as_of"] == "2026-07-31"
-        assert live["cash_czk"] == Decimal("-18819.16934")
-        assert live["net_value_czk"] == Decimal("-10619.16934")
+        assert live["cash_czk"] == Decimal("-18619.16934")
+        assert live["net_value_czk"] == Decimal("-10419.16934")
         assert live["cash_unconverted"] == ["GBP"]
 
 
@@ -881,7 +881,7 @@ class TestCashBalances:
         shutil.copyfile(SOF_FIXTURE, run_dir / "statement_of_funds.csv")
         cash = stub_service.cash_balances("2026-x")
         assert cash.as_of == date(2026, 7, 31)
-        assert cash.balances["USD"] == Decimal("-1417.08947")
+        assert cash.balances["USD"] == Decimal("-1407.08947")
 
     def test_a_run_without_the_ledger_has_no_cash(self, stub_service):
         (stub_service.runs_dir / "2026-y" / "inputs").mkdir(parents=True)
@@ -900,10 +900,10 @@ class TestCashBalances:
 class TestSnapshotSeries:
     """One line must not be drawn out of incompatible series.
 
-    The real portfolio.db held both: 2025-book rows (809k) chronologically
-    interleaved with 2026 rows (1.19M), plotted as a 32% crash; and a formula
-    change worth ~+11% (1 353 459 -> 1 504 177 overnight) with nothing marking
-    the step.
+    A snapshot store can hold both: 2025-book rows (~800k in these synthetic
+    rows) chronologically interleaved with 2026 rows (~1.2M), plotted as a
+    one-third crash; and a formula change worth ~+11% (1 350 000 -> 1 500 000
+    overnight) with nothing marking the step.
     """
 
     def _write(self, svc, rows):
@@ -918,24 +918,24 @@ class TestSnapshotSeries:
     def test_a_different_tax_year_is_left_out(self, stub_service):
         from src.webapp.services import VALUATION_FORMULA_VERSION as V
         self._write(stub_service, [
-            ("2026-07-03T10:00:00", 2025, "809647", V),
-            ("2026-07-04T10:00:00", 2026, "1185834", V),
-            ("2026-07-05T10:00:00", 2026, "1190000", V),
+            ("2026-07-03T10:00:00", 2025, "800000", V),
+            ("2026-07-04T10:00:00", 2026, "1200000", V),
+            ("2026-07-05T10:00:00", 2026, "1210000", V),
         ])
         s = stub_service.snapshot_series(2026)
-        assert [p["total_value_czk"] for p in s["points"]] == ["1185834", "1190000"]
+        assert [p["total_value_czk"] for p in s["points"]] == ["1200000", "1210000"]
         assert s["excluded_other_years"] == 1
         assert s["excluded_older_formula"] == 0
 
     def test_an_older_valuation_formula_is_left_out(self, stub_service):
         from src.webapp.services import VALUATION_FORMULA_VERSION as V
         self._write(stub_service, [
-            ("2026-08-06T10:00:00", 2026, "1367530", "v1"),
-            ("2026-08-07T10:00:00", 2026, "1353459", None),   # pre-column rows
-            ("2026-08-08T10:00:00", 2026, "1504177", V),
+            ("2026-08-06T10:00:00", 2026, "1360000", "v1"),
+            ("2026-08-07T10:00:00", 2026, "1350000", None),   # pre-column rows
+            ("2026-08-08T10:00:00", 2026, "1500000", V),
         ])
         s = stub_service.snapshot_series(2026)
-        assert [p["total_value_czk"] for p in s["points"]] == ["1504177"]
+        assert [p["total_value_czk"] for p in s["points"]] == ["1500000"]
         assert s["excluded_older_formula"] == 2
 
     def test_points_stay_in_chronological_order(self, stub_service):
@@ -1109,7 +1109,7 @@ class TestCountryBreakdown:
     def test_options_are_left_out_of_geography(self):
         """A contract's country is the underlying's; its notional is not."""
         rows = [self._pos("RHM", "300", isin="DE0007030009"),
-                self._pos("RHM  280616C00018000", "9000", category="OPTION")]
+                self._pos("RHM  281215C00020000", "9000", category="OPTION")]
         bd = RunService.country_breakdown(rows, {})
         assert bd["total_czk"] == Decimal("300")
         assert [s["label"] for s in bd["by_country"]] == ["DE"]
@@ -1196,30 +1196,30 @@ class TestDividendWithholdingRates:
 
     def test_over_withheld_payer_is_flagged_with_the_reclaimable_amount(
             self, stub_service):
-        # The real EVO row: 30% taken by Sweden against a 15% treaty cap.
+        # A Swedish-style payer: 30% taken at source against a 15% treaty cap.
         s = self._asset(stub_service,
-                        self._div("EVO", "1395.52", "418.66", "209.33"))
+                        self._div("SYNSE", "1000.00", "300.00", "150.00"))
         a = s["assets"][0]
-        assert a["effective_rate"] == Decimal("418.66") / Decimal("1395.52")
+        assert a["effective_rate"] == Decimal("300.00") / Decimal("1000.00")
         assert round(a["effective_rate"], 3) == Decimal("0.300")
         assert a["cap_rate"] == Decimal("0.15")
         assert a["over_treaty"] is True
-        assert a["excess_czk"] == Decimal("209.33")
+        assert a["excess_czk"] == Decimal("150.00")
 
     def test_a_payer_at_the_treaty_rate_is_not_flagged(self, stub_service):
         s = self._asset(stub_service,
-                        self._div("PYPL", "408.54", "61.28", "61.28"))
+                        self._div("SYNUS", "400.00", "60.00", "60.00"))
         assert s["assets"][0]["over_treaty"] is False
 
     def test_rounding_noise_does_not_raise_the_flag(self, stub_service):
-        """The real CVS row: three payouts, per-item caps rounded to hellers,
-        so the year lands at 15.03% with nothing actually over-withheld."""
+        """Three payouts, per-item caps rounded to hellers, so the year lands
+        at 15.03% with nothing actually over-withheld."""
         s = self._asset(stub_service,
-                        self._div("CVS", "230.07", "34.58", "34.51"))
+                        self._div("SYNC", "200.00", "30.06", "30.00"))
         a = s["assets"][0]
         assert a["effective_rate"] > a["cap_rate"]        # genuinely above...
         assert a["over_treaty"] is False                  # ...but not by enough
-        assert a["excess_czk"] == Decimal("0.07")         # still reported
+        assert a["excess_czk"] == Decimal("0.06")         # still reported
 
     def test_rates_aggregate_over_the_whole_year(self, stub_service):
         """Several payouts at different rates: what matters for a refund
@@ -1237,19 +1237,19 @@ class TestDividendWithholdingRates:
 
     def test_totals_split_creditable_from_reclaimable(self, stub_service):
         s = self._asset(stub_service,
-                        self._div("EVO", "1395.52", "418.66", "209.33"),
-                        self._div("PYPL", "408.54", "61.28", "61.28"))
-        assert s["total_wht_czk"] == Decimal("479.94")
-        assert s["total_creditable_czk"] == Decimal("270.61")
-        assert s["total_excess_czk"] == Decimal("209.33")
+                        self._div("SYNSE", "1000.00", "300.00", "150.00"),
+                        self._div("SYNUS", "400.00", "60.00", "60.00"))
+        assert s["total_wht_czk"] == Decimal("360.00")
+        assert s["total_creditable_czk"] == Decimal("210.00")
+        assert s["total_excess_czk"] == Decimal("150.00")
 
     def test_a_defaulted_treaty_rate_is_flagged_for_the_page(self, stub_service):
         """15% is both the default and a real cap, so the column would present
         an unverified guess exactly like a verified rate."""
         run = self._run_with(stub_service, [
-            {**self._div("EVO", "1395.52", "418.66", "209.33"),
-             "ftc": {"actual_creditable_czk": "209.33",
-                     "non_creditable_czk": "209.33",
+            {**self._div("SYNSE", "1000.00", "300.00", "150.00"),
+             "ftc": {"actual_creditable_czk": "150.00",
+                     "non_creditable_czk": "150.00",
                      "configured_cap_rate": "0.15",
                      "cap_rate_defaulted": True}},
         ])
@@ -1259,7 +1259,7 @@ class TestDividendWithholdingRates:
 
     def test_a_verified_treaty_rate_is_not_flagged(self, stub_service):
         run = self._run_with(stub_service, [
-            self._div("PYPL", "408.54", "61.28", "61.28")])
+            self._div("SYNUS", "400.00", "60.00", "60.00")])
         assert stub_service.dividend_summary(run, "daily")[
             "assets"][0]["cap_defaulted"] is False
 
@@ -1290,11 +1290,11 @@ class TestOptionValuation:
     def test_long_contract_values_at_price_times_multiplier(self, stub_service):
         live = self._live(stub_service, _long_option())
         row = live["positions"][0]
-        # 1 x 6.7047 x 100 = 670.47 — exactly IBKR's own eoy_position_value
+        # 1 x 5.25 x 100 = 525.00 — exactly IBKR's own eoy_position_value
         assert row["value_ccy"] == Decimal(_long_option()["eoy_position_value"])
-        assert row["value_czk"] == Decimal("13409.40")        # x20 USD
-        assert row["cost_czk"] == Decimal("11676.00")         # 467.04 EUR x25
-        assert row["unrealized_czk"] == Decimal("1733.40")
+        assert row["value_czk"] == Decimal("10500.00")        # x20 USD
+        assert row["cost_czk"] == Decimal("9500.00")          # 380.00 EUR x25
+        assert row["unrealized_czk"] == Decimal("1000.00")
         assert row["price_source"] == "eoy"
 
     def test_written_contract_is_a_liability_and_the_premium_is_its_cost(
@@ -1302,12 +1302,12 @@ class TestOptionValuation:
         live = self._live(stub_service, _short_option())
         row = live["positions"][0]
         assert row["net_quantity"] == Decimal("-4")
-        assert row["value_ccy"] == Decimal("-1390.24")        # matches IBKR
-        assert row["value_czk"] == Decimal("-27804.80")
+        assert row["value_ccy"] == Decimal("-1000.00")        # matches IBKR
+        assert row["value_czk"] == Decimal("-20000.00")
         # Premium received is a credit, so the cost side is negative...
-        assert row["cost_czk"] == Decimal("-36502.75")
+        assert row["cost_czk"] == Decimal("-30000.00")
         # ...which makes "sold high, now cheaper" come out as a gain.
-        assert row["unrealized_czk"] == Decimal("8697.95")
+        assert row["unrealized_czk"] == Decimal("10000.00")
         assert row["unrealized_pct"] > 0
 
     def test_written_contract_reaches_the_totals_at_all(self, stub_service):
@@ -1315,7 +1315,7 @@ class TestOptionValuation:
         live = self._live(stub_service, _long_option(), _short_option())
         assert [p["symbol"] for p in live["positions"]] == [
             _long_option()["symbol"], _short_option()["symbol"]]
-        assert live["total_value_czk"] == Decimal("13409.40") - Decimal("27804.80")
+        assert live["total_value_czk"] == Decimal("10500.00") - Decimal("20000.00")
 
     def test_missing_multiplier_is_refused_not_guessed(self, stub_service):
         """A contract from a pre-metadata run: no number beats a 100x-light one."""
@@ -1505,11 +1505,11 @@ class TestOptionsOverview:
         assert undated["expired"] is False
 
     def test_expiry_after_year_end_is_not_flagged_expired(self, service):
-        # A contract open at 31 Dec 2025 that expires in Jan 2026 (like the real
-        # SPYM 16JAN26 put) must read as ~16 days left, NOT expired-vs-today.
+        # A contract open at 31 Dec 2025 that expires in Jan 2026 (like a
+        # 16JAN26 put) must read as ~16 days left, NOT expired-vs-today.
         self._write_portfolio(service, [
-            {"symbol": "SPYM 260116P00078000", "category": "OPTION",
-             "option_type": "P", "strike_price": "78", "expiry_date": "2026-01-16",
+            {"symbol": "SYNE 260116P00070000", "category": "OPTION",
+             "option_type": "P", "strike_price": "70", "expiry_date": "2026-01-16",
              "eoy_currency": "USD", "quantity_long": "2", "quantity_short": "0"},
         ])
         [row] = service.options_overview(
@@ -1528,14 +1528,14 @@ class TestOptionKeyParsing:
 
     def test_occ_key_underlying_first(self):
         from src.webapp.services import parse_option_key
-        assert parse_option_key("NU    280121C00013000") == {
+        assert parse_option_key("SYNB  280121C00025000") == {
             "option_type": "C", "expiry_date": "2028-01-21",
-            "strike_price": Decimal("13")}
+            "strike_price": Decimal("25")}
 
     def test_occ_strike_is_in_thousandths(self):
         from src.webapp.services import parse_option_key
-        assert parse_option_key("SPYM  270115P00080500")["strike_price"] == \
-            Decimal("80.5")
+        assert parse_option_key("SYNE  270115P00072500")["strike_price"] == \
+            Decimal("72.5")
 
     def test_marker_first_european_key(self):
         from src.webapp.services import parse_option_key
@@ -1543,7 +1543,7 @@ class TestOptionKeyParsing:
             "option_type": "P", "expiry_date": "2026-09-18",
             "strike_price": Decimal("6.8")}
 
-    @pytest.mark.parametrize("key", ["", "PLAINSTOCK", "NU 999999C00013000",
+    @pytest.mark.parametrize("key", ["", "PLAINSTOCK", "SYNB 999999C00025000",
                                      "C TUI  20261340 8 M"])
     def test_unparseable_keys_are_not_guessed(self, key):
         from src.webapp.services import parse_option_key
@@ -1565,55 +1565,55 @@ class TestOptionsFromPositions:
         (year_dir / "positions_end.csv").write_text(
             "\n".join([self.HEADER, *rows]) + "\n", encoding="utf-8")
 
-    def _row(self, symbol, qty, under="SOFI", detail="SUMMARY", cls="OPT"):
+    def _row(self, symbol, qty, under="SYNO", detail="SUMMARY", cls="OPT"):
         return (f"U1,USD,{cls},,{symbol},{symbol} DESC,1,,{under},100,{qty},"
                 f"1.5,150,100,2,{detail},,")
 
     def test_signed_quantity_becomes_a_long_or_written_leg(self, service):
         self._write(service, [
-            self._row("SOFI  280616C00018000", "2"),
-            self._row("SOFI  280616P00015000", "-4"),
+            self._row("SYNO  281215C00020000", "2"),
+            self._row("SYNO  281215P00010000", "-4"),
         ])
         rows = {r["symbol"]: r for r in service.options_from_positions(
             2026, with_quotes=False)["options"]}
 
-        long_leg = rows["SOFI  280616C00018000"]
+        long_leg = rows["SYNO  281215C00020000"]
         assert (long_leg["quantity_long"], long_leg["quantity_short"]) == \
             (Decimal("2"), Decimal("0"))
-        written = rows["SOFI  280616P00015000"]
+        written = rows["SYNO  281215P00010000"]
         assert (written["quantity_long"], written["quantity_short"]) == \
             (Decimal("0"), Decimal("4"))
         assert written["net_display"] == "-4"
 
     def test_strike_expiry_and_type_come_from_the_key(self, service):
-        self._write(service, [self._row("SOFI  280616P00015000", "-1")])
+        self._write(service, [self._row("SYNO  281215P00010000", "-1")])
         [row] = service.options_from_positions(2026, with_quotes=False)["options"]
         assert row["option_type"] == "P"
-        assert row["strike_price"] == Decimal("15")
-        assert row["expiry_date"] == "2028-06-16"
+        assert row["strike_price"] == Decimal("10")
+        assert row["expiry_date"] == "2028-12-15"
 
     def test_lot_rows_do_not_double_the_position(self, service):
         """SUMMARY is the position; LOT repeats it per acquisition."""
         self._write(service, [
-            self._row("SOFI  280616C00018000", "3", detail="SUMMARY"),
-            self._row("SOFI  280616C00018000", "1", detail="LOT"),
-            self._row("SOFI  280616C00018000", "2", detail="LOT"),
+            self._row("SYNO  281215C00020000", "3", detail="SUMMARY"),
+            self._row("SYNO  281215C00020000", "1", detail="LOT"),
+            self._row("SYNO  281215C00020000", "2", detail="LOT"),
         ])
         [row] = service.options_from_positions(2026, with_quotes=False)["options"]
         assert row["net_quantity"] == Decimal("3")
 
     def test_lot_only_files_still_work(self, service):
         self._write(service, [
-            self._row("SOFI  280616C00018000", "1", detail="LOT"),
-            self._row("SOFI  280616C00018000", "2", detail="LOT"),
+            self._row("SYNO  281215C00020000", "1", detail="LOT"),
+            self._row("SYNO  281215C00020000", "2", detail="LOT"),
         ])
         rows = service.options_from_positions(2026, with_quotes=False)["options"]
         assert [r["net_quantity"] for r in rows] == [Decimal("1"), Decimal("2")]
 
     def test_non_options_and_closed_rows_are_dropped(self, service):
         self._write(service, [
-            self._row("SOFI", "100", cls="STK"),
-            self._row("SOFI  280616C00018000", "0"),
+            self._row("SYNO", "100", cls="STK"),
+            self._row("SYNO  281215C00020000", "0"),
         ])
         assert service.options_from_positions(
             2026, with_quotes=False)["options"] == []
@@ -1622,7 +1622,7 @@ class TestOptionsFromPositions:
         """This file is a snapshot of right now — that is the point of it."""
         from datetime import date as _date, timedelta as _timedelta
         expiry = _date.today() + _timedelta(days=10)
-        key = f"SOFI  {expiry:%y%m%d}C00018000"
+        key = f"SYNO  {expiry:%y%m%d}C00020000"
         self._write(service, [self._row(key, "1")], year=2026)
         [row] = service.options_from_positions(2026, with_quotes=False)["options"]
         assert row["days_to_expiry"] == 10
@@ -1649,7 +1649,7 @@ class TestOptionsFromPositions:
             calls.append((token, query_id))
             return payload if payload is not None else (
                 self.HEADER + "\n"
-                + self._row("SOFI  280616P00015000", "-1") + "\n").encode()
+                + self._row("SYNO  281215P00010000", "-1") + "\n").encode()
 
         monkeypatch.setattr(services_mod, "fetch_statement", fake_fetch)
         return calls

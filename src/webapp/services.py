@@ -235,7 +235,7 @@ POSITIONS_ONLY_FORMULA_VERSION = "v2"
 # How far a payer's effective withholding rate may sit above its treaty cap
 # before the dividends page calls it over-withheld. Half a point: the per-item
 # cap is rounded to whole hellers, so several small payouts can land a few
-# hundredths over 15% with nothing actually wrong (CVS: 34.58 on 230.07 =
+# hundredths over 15% with nothing actually wrong (e.g. 30.06 on 200.00 =
 # 15.03%). Every real gap is an order of magnitude wider — US 30 vs 15,
 # SE 30 vs 15, CH 35 vs 15, IE 25 vs 15.
 TREATY_RATE_TOLERANCE = Decimal("0.005")
@@ -335,7 +335,7 @@ def _parse_decimal_cz(text: Any, field: str) -> Decimal:
         raise ValueError(f"{field.capitalize()} není konečné číslo: {raw!r}.")
     return value
 
-# OCC option keys end with yymmdd + C/P + 8-digit strike ("SOFI  260417P00020000").
+# OCC option keys end with yymmdd + C/P + 8-digit strike ("SYNO  281215P00010000").
 _OCC_KEY_TAIL = re.compile(r"\d{6}[CP]\d{8}$")
 
 # The same two key styles, captured. IBKR's positions statement exports neither
@@ -350,7 +350,7 @@ def parse_option_key(symbol: str) -> Dict[str, Any]:
     """Recover strike, expiry and Call/Put from an option's contract key.
 
     Handles both styles IBKR emits — OCC with the underlying first
-    ("NU    280121C00013000" → 2028-01-21 call, strike 13) and the
+    ("SYNB  280121C00025000" → 2028-01-21 call, strike 25) and the
     marker-first European form ("C TUI  20260918 8 M" → 2026-09-18 call,
     strike 8). Unknown shapes come back all ``None`` rather than guessed.
     """
@@ -3258,11 +3258,12 @@ class RunService:
 
         * **The book.** Rows carry the tax year whose run produced them, and
           ``_maybe_save_snapshot`` records whichever run's live view is opened
-          first that day — so opening a 2025 result once put an 809k row between
-          1.19M rows of 2026 and the chart drew a 32% crash that never happened.
+          first that day — so opening a 2025 result once put a row a third
+          lower between rows of 2026 and the chart drew a crash that never
+          happened.
         * **The formula.** Valuing option contracts at their multiplier and
-          counting written legs moved the total by ~+11% overnight (1 353 459 →
-          1 504 177 on the real book) with nothing marking the step.
+          counting written legs moved the total by ~+11% overnight with nothing
+          marking the step.
 
         So a series is one tax year at one formula version. Older rows are
         reported rather than silently dropped, so the page can say why its chart

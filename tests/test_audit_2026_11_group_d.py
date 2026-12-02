@@ -27,7 +27,7 @@ from tests.test_webapp_services import _sim_position, stub_service  # noqa: F401
 THIS_YEAR = date.today().year
 
 
-def _result(*, existing="715704.73", sec_gains="0", sec_losses="0", base="0",
+def _result(*, existing="700000.00", sec_gains="0", sec_losses="0", base="0",
             limit_applied="0"):
     return {"sections": {
         "cz_10_summary": {"line_items": {

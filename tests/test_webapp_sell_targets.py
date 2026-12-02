@@ -61,9 +61,9 @@ class TestStore:
         assert service.list_sell_targets() == []
 
     def test_round_trip_and_file_shape(self, service):
-        zid = service.save_sell_zone("SOFI", "70", "50", note="první tranše")
+        zid = service.save_sell_zone("SYNO", "70", "50", note="první tranše")
         [row] = service.list_sell_targets()
-        assert row["symbol"] == "SOFI"
+        assert row["symbol"] == "SYNO"
         [zone] = row["zones"]
         assert zone["id"] == zid
         # Money is persisted as a STRING, never a float
@@ -78,9 +78,9 @@ class TestStore:
         assert json.loads(raw)["version"] == 1
 
     def test_ladder_is_kept_price_ascending(self, service):
-        service.save_sell_zone("SOFI", "85", "20")
-        service.save_sell_zone("SOFI", "70", "50")
-        service.save_sell_zone("SOFI", "1 234,50", "5")
+        service.save_sell_zone("SYNO", "85", "20")
+        service.save_sell_zone("SYNO", "70", "50")
+        service.save_sell_zone("SYNO", "1 234,50", "5")
         [row] = service.list_sell_targets()
         assert [z["price"] for z in row["zones"]] == ["70", "85", "1234.50"]
 
@@ -93,24 +93,24 @@ class TestStore:
     @pytest.mark.parametrize("price", ["0", "-5", "abc", ""])
     def test_bad_price_rejected(self, service, price):
         with pytest.raises(ValueError):
-            service.save_sell_zone("SOFI", price, "10")
+            service.save_sell_zone("SYNO", price, "10")
 
     @pytest.mark.parametrize("qty", ["0", "-1", "abc"])
     def test_bad_quantity_rejected(self, service, qty):
         with pytest.raises(ValueError):
-            service.save_sell_zone("SOFI", "70", qty)
+            service.save_sell_zone("SYNO", "70", qty)
 
     def test_empty_symbol_rejected(self, service):
         with pytest.raises(ValueError, match="symbol"):
             service.save_sell_zone("   ", "70", "10")
 
     def test_duplicate_price_in_one_ladder_rejected(self, service):
-        service.save_sell_zone("SOFI", "70", "50")
+        service.save_sell_zone("SYNO", "70", "50")
         with pytest.raises(ValueError, match="už existuje"):
-            service.save_sell_zone("SOFI", "70", "10")
+            service.save_sell_zone("SYNO", "70", "10")
 
     def test_same_price_on_a_different_symbol_is_fine(self, service):
-        service.save_sell_zone("SOFI", "70", "50")
+        service.save_sell_zone("SYNO", "70", "50")
         service.save_sell_zone("PYPL", "70", "10")
         assert len(service.list_sell_targets()) == 2
 
@@ -126,31 +126,31 @@ class TestStore:
         assert service.list_sell_targets()[0]["symbol"] == "NOTYETBOUGHT"
 
     def test_edit_updates_in_place_and_reorders(self, service):
-        service.save_sell_zone("SOFI", "70", "50")
-        zid = service.save_sell_zone("SOFI", "85", "20")
-        service.save_sell_zone("SOFI", "60", "20", zone_id=zid)
+        service.save_sell_zone("SYNO", "70", "50")
+        zid = service.save_sell_zone("SYNO", "85", "20")
+        service.save_sell_zone("SYNO", "60", "20", zone_id=zid)
         [row] = service.list_sell_targets()
         assert [z["price"] for z in row["zones"]] == ["60", "70"]
         assert len(row["zones"]) == 2          # edited, not appended
 
     def test_zone_cap_enforced(self, service):
         for i in range(10):
-            service.save_sell_zone("SOFI", str(100 + i), "1")
+            service.save_sell_zone("SYNO", str(100 + i), "1")
         with pytest.raises(ValueError, match="Maximálně 10"):
-            service.save_sell_zone("SOFI", "999", "1")
+            service.save_sell_zone("SYNO", "999", "1")
 
     def test_delete_zone_and_last_zone_drops_the_symbol(self, service):
-        z1 = service.save_sell_zone("SOFI", "70", "50")
-        service.save_sell_zone("SOFI", "85", "20")
-        service.delete_sell_zone("SOFI", z1)
+        z1 = service.save_sell_zone("SYNO", "70", "50")
+        service.save_sell_zone("SYNO", "85", "20")
+        service.delete_sell_zone("SYNO", z1)
         assert [z["price"] for z in service.list_sell_targets()[0]["zones"]] == ["85"]
-        service.delete_sell_zone("SOFI", service.list_sell_targets()[0]["zones"][0]["id"])
+        service.delete_sell_zone("SYNO", service.list_sell_targets()[0]["zones"][0]["id"])
         assert service.list_sell_targets() == []
 
     def test_delete_whole_symbol(self, service):
-        service.save_sell_zone("SOFI", "70", "50")
+        service.save_sell_zone("SYNO", "70", "50")
         service.save_sell_zone("PYPL", "60", "10")
-        service.delete_sell_target("SOFI")
+        service.delete_sell_target("SYNO")
         assert [r["symbol"] for r in service.list_sell_targets()] == ["PYPL"]
 
     def test_corrupt_store_degrades_instead_of_raising(self, service):
@@ -159,7 +159,7 @@ class TestStore:
         assert service.load_sell_targets()["targets"] == {}
         assert service.list_sell_targets() == []
         # and a save on top of the corrupt file still works
-        service.save_sell_zone("SOFI", "70", "50")
+        service.save_sell_zone("SYNO", "70", "50")
         assert len(service.list_sell_targets()) == 1
 
     def test_store_with_wrong_shape_degrades(self, service):
@@ -170,35 +170,35 @@ class TestStore:
 
 class TestZoneState:
     def test_done_and_undone(self, service):
-        zid = service.save_sell_zone("SOFI", "70", "50")
-        service.set_zone_state("SOFI", zid, "done")
+        zid = service.save_sell_zone("SYNO", "70", "50")
+        service.set_zone_state("SYNO", zid, "done")
         [row] = service.list_sell_targets()
         assert row["zones"][0]["done_at"] is not None
         assert row["open_zones"] == []          # done leaves the ladder
 
-        service.set_zone_state("SOFI", zid, "undone")
+        service.set_zone_state("SYNO", zid, "undone")
         [row] = service.list_sell_targets()
         assert row["zones"][0]["done_at"] is None
         assert len(row["open_zones"]) == 1
 
     def test_rearm_clears_the_latch(self, service):
-        zid = service.save_sell_zone("SOFI", "70", "50")
+        zid = service.save_sell_zone("SYNO", "70", "50")
         # Simulate what the live pass will do in a later phase
-        service._set_zone_state("SOFI", zid, "acknowledge")
+        service._set_zone_state("SYNO", zid, "acknowledge")
         assert service.list_sell_targets()[0]["zones"][0]["acknowledged_at"]
-        service.set_zone_state("SOFI", zid, "rearm")
+        service.set_zone_state("SYNO", zid, "rearm")
         zone = service.list_sell_targets()[0]["zones"][0]
         assert zone["acknowledged_at"] is None and zone["reached_at"] is None
 
     def test_unknown_action_rejected(self, service):
-        zid = service.save_sell_zone("SOFI", "70", "50")
+        zid = service.save_sell_zone("SYNO", "70", "50")
         with pytest.raises(ValueError, match="Neznámá akce"):
-            service.set_zone_state("SOFI", zid, "explode")
+            service.set_zone_state("SYNO", zid, "explode")
 
     def test_unknown_zone_rejected(self, service):
-        service.save_sell_zone("SOFI", "70", "50")
+        service.save_sell_zone("SYNO", "70", "50")
         with pytest.raises(ValueError, match="neexistuje"):
-            service.set_zone_state("SOFI", "nope", "done")
+            service.set_zone_state("SYNO", "nope", "done")
 
 
 class TestRoutes:
@@ -211,51 +211,51 @@ class TestRoutes:
 
     def test_save_zone_via_form_with_czech_comma(self, client, service):
         r = client.post("/targets/zone",
-                        data={"symbol": "SOFI", "price": "1 234,50",
+                        data={"symbol": "SYNO", "price": "1 234,50",
                               "quantity": "50", "note": "první"},
                         follow_redirects=False)
         assert r.status_code == 303
         assert service.list_sell_targets()[0]["zones"][0]["price"] == "1234.50"
-        assert "SOFI" in client.get("/targets").text
+        assert "SYNO" in client.get("/targets").text
 
     def test_bad_input_redirects_with_a_czech_error(self, client, service):
         r = client.post("/targets/zone",
-                        data={"symbol": "SOFI", "price": "0", "quantity": "50"},
+                        data={"symbol": "SYNO", "price": "0", "quantity": "50"},
                         follow_redirects=False)
         assert r.status_code == 303
         assert "error=" in r.headers["location"]
         assert service.list_sell_targets() == []      # nothing written
 
     def test_delete_zone_via_form(self, client, service):
-        zid = service.save_sell_zone("SOFI", "70", "50")
+        zid = service.save_sell_zone("SYNO", "70", "50")
         r = client.post("/targets/zone/delete",
-                        data={"symbol": "SOFI", "zone_id": zid},
+                        data={"symbol": "SYNO", "zone_id": zid},
                         follow_redirects=False)
         assert r.status_code == 303
         assert service.list_sell_targets() == []
 
     def test_zone_state_via_form(self, client, service):
-        zid = service.save_sell_zone("SOFI", "70", "50")
+        zid = service.save_sell_zone("SYNO", "70", "50")
         r = client.post("/targets/zone/state",
-                        data={"symbol": "SOFI", "zone_id": zid, "action": "done"},
+                        data={"symbol": "SYNO", "zone_id": zid, "action": "done"},
                         follow_redirects=False)
         assert r.status_code == 303
         assert service.list_sell_targets()[0]["zones"][0]["done_at"]
 
     def test_delete_symbol_via_form(self, client, service):
-        service.save_sell_zone("SOFI", "70", "50")
-        service.save_sell_zone("SOFI", "85", "20")
-        r = client.post("/targets/symbol/delete", data={"symbol": "SOFI"},
+        service.save_sell_zone("SYNO", "70", "50")
+        service.save_sell_zone("SYNO", "85", "20")
+        r = client.post("/targets/symbol/delete", data={"symbol": "SYNO"},
                         follow_redirects=False)
         assert r.status_code == 303
         assert service.list_sell_targets() == []
 
     def test_ladder_renders_all_zones(self, client, service):
-        service.save_sell_zone("SOFI", "70", "50")
-        service.save_sell_zone("SOFI", "85", "20")
+        service.save_sell_zone("SYNO", "70", "50")
+        service.save_sell_zone("SYNO", "85", "20")
         text = client.get("/targets").text
         assert "70" in text and "85" in text
-        assert 'id="s-SOFI"' in text          # anchor for the flash redirect
+        assert 'id="s-SYNO"' in text          # anchor for the flash redirect
 
 
 def _pos(symbol, description, category="STOCK"):
@@ -894,7 +894,7 @@ class TestOptionZoneCarriesTheMultiplier:
     """
 
     OPTION = {
-        "symbol": "SOFI  280616P00015000", "description": "SOFI 15 PUT",
+        "symbol": "SYNO  281215P00010000", "description": "SYNO 10 PUT",
         "category": "OPTION", "time_test_applicable": False,
         "quantity_long": "2", "multiplier": 100,
         "eoy_currency": "USD", "eoy_market_price": "3",
@@ -917,7 +917,7 @@ class TestOptionZoneCarriesTheMultiplier:
     def test_proceeds_and_gain_include_the_contract_size(self, tmp_path):
         svc = self._svc(tmp_path, self.OPTION)
         try:
-            svc.save_sell_zone("SOFI  280616P00015000", "5", "2")
+            svc.save_sell_zone("SYNO  281215P00010000", "5", "2")
             [row] = svc.sell_targets_overview("r1")["rows"]
             z = row["zones"][0]
             assert row["status"] == "option"
@@ -936,7 +936,7 @@ class TestOptionZoneCarriesTheMultiplier:
         pos = {k: v for k, v in self.OPTION.items() if k != "multiplier"}
         svc = self._svc(tmp_path, pos)
         try:
-            svc.save_sell_zone("SOFI  280616P00015000", "5", "2")
+            svc.save_sell_zone("SYNO  281215P00010000", "5", "2")
             [row] = svc.sell_targets_overview("r1")["rows"]
             z = row["zones"][0]
             assert z["proceeds_czk"] is None
@@ -1316,7 +1316,7 @@ class TestUnspecifiedZonesDoNotStarveEachOther:
 # --------------------------------------------------------------------------
 
 SIM_RESULT = {"sections": {"cz_10_summary": {"line_items": {
-    "annual_limit_eligible_proceeds_czk": "715704.73",
+    "annual_limit_eligible_proceeds_czk": "700000.00",
     "annual_limit_threshold_czk": "100000.00"}}}}
 
 

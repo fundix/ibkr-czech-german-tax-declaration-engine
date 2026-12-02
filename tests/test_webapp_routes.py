@@ -133,8 +133,8 @@ class TestPages:
 
     def test_valuation_fragment_shows_the_cash_ledger_as_margin(self, client):
         """With the run's Statement of Funds in place the card nets the cash:
-        USD -1417.08947 x 20, EUR 397 x 25 and CZK -402.37994 make
-        -18 819,17 Kč, GBP has no stub rate and is disclosed, CHF is 0."""
+        USD -1407.08947 x 20, EUR 397 x 25 and CZK -402.37994 make
+        -18 619,17 Kč, GBP has no stub rate and is disclosed, CHF is 0."""
         svc = client.app.state.services
         ledger = svc.runs_dir / "2024-test" / "inputs" / "statement_of_funds.csv"
         shutil.copyfile(
@@ -147,7 +147,7 @@ class TestPages:
         assert r.status_code == 200
         assert "Čistá hodnota" in r.text
         assert "hotovost neznámá" not in r.text
-        assert "-18\u00a0819,17" in r.text
+        assert "-18\u00a0619,17" in r.text
         assert "margin" in r.text
         assert "31. 7. 2026" in r.text         # the close the balances are as of
         assert "GBP" in r.text                 # unconverted currency disclosed
@@ -365,8 +365,8 @@ class TestPages:
         svc = client.app.state.services
         save_flex_config(svc.flex_config_path,
                          FlexConfig(token="tok", queries={"positions": "42"}))
-        row = ("U1,USD,OPT,,SOFI  280616P00015000,SOFI PUT,1,,SOFI,100,-4,"
-               "3.5,-1400,0,2,SUMMARY,,")
+        row = ("U1,USD,OPT,,SYNO  281215P00010000,SYNO PUT,1,,SYNO,100,-4,"
+               "2.5,-1000,0,2,SUMMARY,,")
         self._stub_positions_fetch(
             monkeypatch, self.POSITIONS_HEADER + "\n" + row + "\n")
 
@@ -374,7 +374,7 @@ class TestPages:
         done = self._drain_refresh(
             client, client.post("/dashboard/options/refresh"))
         assert 'id="dash-options"' in done.text
-        assert "SOFI  280616P00015000" in done.text
+        assert "SYNO  281215P00010000" in done.text
         assert "výpisu pozic" in done.text     # says where the numbers came from
         # Proof the download really happened, not just that a table re-rendered.
         assert "Pozice načteny z IBKR" in done.text

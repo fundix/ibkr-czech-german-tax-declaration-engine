@@ -232,15 +232,15 @@ class TestParserCommissionSign:
         from src.parsers.raw_models import RawTradeRecord
 
         factory = DomainEventFactory(AssetResolver(AssetClassifier()))
-        # The real SPLG 260116P00078000 rebate row, trades.csv 2025.
+        # A rebate row in the shape IBKR exports it (synthetic contract).
         rt = RawTradeRecord(**{
             "ClientAccountID": "U1", "CurrencyPrimary": "USD",
-            "AssetClass": "OPT", "Symbol": "SPLG  260116P00078000",
-            "Description": "SPLG 16JAN26 78.0 P", "Multiplier": "100",
-            "Strike": "78", "Expiry": "2026-01-16", "Put/Call": "P",
-            "UnderlyingSymbol": "SPLG", "TradeDate": "2025-10-03",
+            "AssetClass": "OPT", "Symbol": "SYNE  260116P00070000",
+            "Description": "SYNE 16JAN26 70.0 P", "Multiplier": "100",
+            "Strike": "70", "Expiry": "2026-01-16", "Put/Call": "P",
+            "UnderlyingSymbol": "SYNE", "TradeDate": "2025-10-06",
             "Quantity": "2" if buy_sell == "BUY" else "-2",
-            "TradePrice": "1.95", "IBCommission": commission,
+            "TradePrice": "2.00", "IBCommission": commission,
             "IBCommissionCurrency": "USD", "Buy/Sell": buy_sell,
             "TransactionID": "9001", "Open/CloseIndicator": "O",
         })
@@ -254,8 +254,8 @@ class TestParserCommissionSign:
         assert evt.commission_foreign_currency == Decimal("1.00")
 
     def test_rebate_stored_as_a_negative_cost(self):
-        evt = self._trade_event(Decimal("0.6082"))
-        assert evt.commission_foreign_currency == Decimal("-0.6082")
+        evt = self._trade_event(Decimal("0.60"))
+        assert evt.commission_foreign_currency == Decimal("-0.60")
 
     def test_absent_commission_is_a_clean_zero(self):
         evt = self._trade_event(None)
@@ -273,14 +273,14 @@ class TestParserCommissionSign:
         return evt.net_proceeds_or_cost_basis_eur
 
     def test_rebate_lowers_the_cost_basis(self):
-        # 2 x 1.95 x 100 = 390 gross; the 0.6082 credit comes OFF the basis.
-        assert self._net_eur(Decimal("0.6082")) == Decimal("389.3918")
+        # 2 x 2.00 x 100 = 400 gross; the 0.60 credit comes OFF the basis.
+        assert self._net_eur(Decimal("0.60")) == Decimal("399.40")
 
     def test_charged_commission_still_raises_the_cost_basis(self):
-        assert self._net_eur(Decimal("-1.00")) == Decimal("391.00")
+        assert self._net_eur(Decimal("-1.00")) == Decimal("401.00")
 
     def test_rebate_raises_the_proceeds_on_a_sale(self):
-        assert self._net_eur(Decimal("0.6082"), "SELL") == Decimal("390.6082")
+        assert self._net_eur(Decimal("0.60"), "SELL") == Decimal("400.60")
 
 
 class TestH3RefundLinking:
