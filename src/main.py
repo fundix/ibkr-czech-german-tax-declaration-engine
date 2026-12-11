@@ -230,6 +230,12 @@ def main_application():
                         "of at least one cell (no FX rate), so there is no "
                         "cheapest cell to export."
                     )
+                elif matrix.blocked and wants_export:
+                    logger.warning(
+                        "No CZ export written: at least one cell must not be "
+                        "filed (DO NOT FILE section), so there is no cheapest "
+                        "cell to export. Resolve the blocking items and re-run."
+                    )
                 force_suffix = True
             elif cz_fx_mode == "compare":
                 comparison = run_cz_compare(
@@ -258,7 +264,18 @@ def main_application():
                 root, dot, ext = path.rpartition(".")
                 return f"{root}.{mode}.{ext}" if dot else f"{path}.{mode}"
 
+            from src.countries.cz.review_flags import (
+                DO_NOT_FILE_MARKER,
+                do_not_file_sections,
+            )
             for mode, cz_result in cz_exports:
+                # The console says so too, not only the files (combined
+                # review of 2026-12, finding 2).
+                for key in do_not_file_sections(cz_result.sections):
+                    section = cz_result.sections[key]
+                    for note in section.notes:
+                        if DO_NOT_FILE_MARKER in note:
+                            print(f"!!! NEPODÁVAT [{mode}] {section.label}: {note}")
                 if args.output_json:
                     from src.countries.cz.exporters.json_exporter import export_cz_to_json
                     out_path = _mode_suffixed(args.output_json, mode)

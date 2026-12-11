@@ -128,7 +128,7 @@
         <td>{{ run.account_ids | join(", ") if run.account_ids else "–" }}</td>
         <td>{{ run.fx_mode }}</td>
         <td>{{ run.pairing_method or "fifo" }}{% if run.filed %} <span class="badge ok">Podáno</span>{% endif %}</td>
-        <td class="num">{% if run.summary.daily %}{{ run.summary.daily.final_tax_czk | czk }} Kč{% else %}–{% endif %}</td>
+        <td class="num">{% if run.summary.daily %}{{ run.summary.daily.final_tax_czk | czk }} Kč{% if run.summary.daily.do_not_file or run.summary.daily.missing_amount_count %} <span class="badge warn" title="Výsledek se nesmí podat — podrobnosti v kontrole výsledku.">nepodávat</span>{% endif %}{% else %}–{% endif %}</td>
         <td>{{ run.duration_s }} s</td>
         <td><a href="/results/{{ run.run_id }}">Výsledky →</a></td>
       </tr>

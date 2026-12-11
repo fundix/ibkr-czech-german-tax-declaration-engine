@@ -20,7 +20,9 @@ from typing import Dict, List, Optional, Tuple
 
 from src.countries.base import TaxResult
 from src.countries.cz.fx_mode_compare import (
+    BLOCKED_VERDICT_CS,
     INCOMPLETE_VERDICT_CS,
+    is_blocked,
     is_incomplete,
     recommended_final_tax,
     uses_separate_base,
@@ -70,11 +72,18 @@ class CzPairingComparison:
         return any(is_incomplete(result) for result in self.grid.values())
 
     @property
+    def blocked(self) -> bool:
+        """Some cell must not be filed (combined review of 2026-12,
+        finding 2): the cheapest method may owe its edge to the very lot
+        the block is about, so no cell is recommended."""
+        return any(is_blocked(result) for result in self.grid.values())
+
+    @property
     def best_cell(self) -> Optional[CellKey]:
         """(fx_mode, method_value) with the lowest recommended tax (the §16a
         separate base counts where it is recommended, audit V18); None if no
         figure, or if amounts are missing from the tax of any cell (V06)."""
-        if self.incomplete:
+        if self.incomplete or self.blocked:
             return None
         best: Optional[CellKey] = None
         best_tax: Optional[Decimal] = None
@@ -122,6 +131,8 @@ class CzPairingComparison:
         cell = self.best_cell
         if self.incomplete:
             lines.append(INCOMPLETE_VERDICT_CS)
+        elif self.blocked:
+            lines.append(BLOCKED_VERDICT_CS)
         elif cell is not None:
             fx, method_value = cell
             method = PairingMethod(method_value)

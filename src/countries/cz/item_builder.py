@@ -258,7 +258,10 @@ def _build_currency_items(
                 f"(Statement of Funds) nenašel. Výsledek NENÍ nula; do základu "
                 f"nezahrnuto. Posuďte ručně."
             )
-        elif not determined:
+        elif not determined or len(determined) != len(recognised):
+            # Unknown as soon as ONE recognised part is: summing the known
+            # parts alone would file a partial result as the whole (combined
+            # review of 2026-12, finding 6), unlike the next-year builder.
             item_gain = None
             undetermined = [r for r in recognised if not r.is_determined]
             note = opening + _undetermined_reason_cz(
@@ -402,8 +405,10 @@ def _undetermined_reason_cz(undetermined, today: date) -> str:
                    if r.lacks_movement_rate and r.realisation.on})
     if days:
         return (
-            f"Kurzový rozdíl NELZE určit — ČNB ke dni {', '.join(days)} kurz "
-            f"pro tuto měnu nemá. NENÍ to nula. Posuďte ručně."
+            f"Kurzový rozdíl NELZE určit — kurz ČNB ke dni {', '.join(days)} "
+            f"se nepodařilo získat (ČNB nebyla dostupná, nebo kurz pro tuto "
+            f"měnu nemá). NENÍ to nula. Spusťte výpočet znovu, až bude kurz "
+            f"k dispozici; nepodávejte."
         )
     return "Kurzový rozdíl NELZE určit. NENÍ to nula. Posuďte ručně."
 

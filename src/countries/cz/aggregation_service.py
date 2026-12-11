@@ -118,7 +118,16 @@ def _flag_blocking_sections_in_form(result: "TaxResult") -> None:
         return
     for key in do_not_file_sections(result.sections):
         section = result.sections[key]
-        count = next(iter(section.line_items.values()), Decimal(0))
+        # A blocking section counts what it blocks on (item_count,
+        # trade_count, …). A figure section that only carries a copy of
+        # another section's block -- the liability next to its tax, the §10
+        # summary next to its netting -- has no such line: its first figure
+        # is an amount, not a count, and the block already has its own
+        # warning (combined review of 2026-12, finding 4).
+        count = next((value for name, value in section.line_items.items()
+                      if name.endswith("_count")), None)
+        if count is None:
+            continue
         note = next(n for n in section.notes if DO_NOT_FILE_MARKER in n)
         form.add_blocking_warning(
             code=f"CZ_DAP_WARN_{key.upper()}",

@@ -23,8 +23,24 @@ def json_default(obj: Any) -> Any:
 
 
 def dump_json(data: Any, path) -> None:
-    with open(path, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False, indent=2, default=json_default)
+    """Write *data* as JSON to *path*, atomically.
+
+    Written to a temporary file beside it and moved into place: a reader --
+    the web app and the MCP server are separate processes -- sees the old
+    file or the new one, never a half-written one, and a failure while
+    writing leaves the old file intact. ``meta.json`` is rewritten on every
+    cache hit (last_used_at), so a torn read would drop the run from every
+    list (combined review of 2026-12, finding 10).
+    """
+    path = Path(path)
+    tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, ensure_ascii=False, indent=2, default=json_default)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
 
 
 def load_json(path) -> Any:

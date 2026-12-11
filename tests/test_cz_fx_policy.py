@@ -332,6 +332,7 @@ class TestAggregatorWithFxConversion:
         result = agg.aggregate([rgl], [], self.resolver, 2025)
         _METADATA_PREFIXES = ("item_count", "sec_item_count", "opt_item_count",
                               "annual_limit_applied", "ftc_item_count",
+                              "annual_limit_undeterminable",
                               "ftc_pending_count",
                               # §10 currency: counts and the exemption flag are
                               # metadata, not amounts.

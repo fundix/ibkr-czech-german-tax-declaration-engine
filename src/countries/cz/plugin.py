@@ -197,11 +197,23 @@ class CzechTaxAggregator:
         netting.annual_limit_threshold = self.config.annual_exempt_limit_czk
         # Not when a disposal has no CZK proceeds: the total is then unknown
         # and the limit was not granted (audit X02).
+        # And only when the limit exempted something: a year whose every sale
+        # passed the time test, or whose only open sale awaits its category
+        # review (V14), was not helped by it, and the sale simulator warns
+        # that crossing the limit makes such sales taxable (combined review
+        # of 2026-12, finding 5).
         netting.annual_limit_applied = (
             self.config.annual_exempt_limit_enabled
             and annual_limit_proceeds <= self.config.annual_exempt_limit_czk
             and annual_limit_proceeds > ZERO
             and not missing_proceeds_disposals(items)
+            and any(it.exempt_due_to_annual_limit for it in items)
+        )
+        netting.annual_limit_undeterminable = bool(
+            self.config.annual_exempt_limit_enabled
+            and has_fx
+            and annual_limit_proceeds <= self.config.annual_exempt_limit_czk
+            and missing_proceeds_disposals(items)
         )
 
         # --- Phase 5: Aggregate §8 income (dividends, interest) ---
@@ -369,6 +381,16 @@ class CzechTaxAggregator:
                     "an FX result in the §10 base."
                 ],
             )
+
+        elif conversion_count and currency_gains is not None:
+            # A trusted ledger can still leave a result unknown for want of a
+            # rate. Unknown counts as zero in every total, so the run must not
+            # be filed nor reused (combined review of 2026-12, finding 1).
+            undetermined = currency_undetermined_section(
+                currency_gains, tax_year, self.config.currency_recognition,
+                datetime.date.today())
+            if undetermined is not None:
+                sections[undetermined.section_key] = undetermined
 
         sections["cz_10_summary"] = TaxResultSection(
             section_key="cz_10_summary",
@@ -593,12 +615,15 @@ def fx_conversion_failed_section(items) -> Optional[TaxResultSection]:
     zero (audit X24). The tax then looks computed while income is missing
     from it: it is understated, and nothing said not to file it.
 
-    Currency conversions are left out: the §10 currency note already says,
-    cause by cause, which of their results could not be stated and why.
+    Currency conversions are left out: their unknown results have a blocking
+    section of their own (``currency_undetermined_section``). So is a refund
+    of withholding tax that nothing in the year links to: it is in no figure
+    of the year (audit X05), so its missing CZK amount understates nothing.
     """
     failed = [it for it in items
               if getattr(it, "fx_conversion_failed", False)
-              and it.item_type is not CzTaxItemType.CURRENCY_CONVERSION]
+              and it.item_type is not CzTaxItemType.CURRENCY_CONVERSION
+              and not is_unlinked_wht_refund(it)]
     if not failed:
         return None
     listed = "; ".join(
@@ -619,6 +644,47 @@ def fx_conversion_failed_section(items) -> Optional[TaxResultSection]:
         section_key="fx_conversion_failed",
         label="Položky bez přepočtu na Kč",
         line_items={"item_count": Decimal(len(failed))},
+        notes=[note],
+    )
+
+
+def currency_undetermined_section(currency_gains, tax_year: int, recognition,
+                                  today: datetime.date
+                                  ) -> Optional[TaxResultSection]:
+    """A blocking section for §10 currency results that could not be stated.
+
+    A result with no rate behind it -- the day's ČNB rate could not be had
+    (ČNB unreachable or no rate), or a consumed layer has no acquisition
+    rate -- is not zero, yet every total counts it as zero: the §10 base is
+    understated. Only results the active reading counts are blocking, and
+    not those that merely await a rate ČNB has not published yet: the year
+    is then still open and a re-run settles them by itself.
+    """
+    blocking = [r for r in currency_gains.undetermined(tax_year)
+                if r.recognised_under(recognition)
+                and not r.awaits_future_rate(today)]
+    if not blocking:
+        return None
+    days = sorted({str(r.realisation.on) for r in blocking
+                   if r.lacks_movement_rate and r.realisation.on})
+    no_layer = sum(1 for r in blocking if r.lacks_layer_rate)
+    causes = []
+    if days:
+        causes.append(f"no ČNB rate could be had for {', '.join(days)} "
+                      "(ČNB unreachable or no rate published)")
+    if no_layer:
+        causes.append(f"{no_layer} consume currency with no acquisition rate "
+                      "(e.g. an opening balance with no history)")
+    note = (
+        f"REVIEW REQUIRED — DO NOT FILE: {len(blocking)} §10 currency "
+        f"result(s) could not be determined — {'; '.join(causes)}. They are "
+        "not zero, but every total counts them as zero, so the §10 base may be "
+        "understated. Re-run once the rates are available, or assess by hand."
+    )
+    return TaxResultSection(
+        section_key="currency_result_undetermined",
+        label="Kurzové rozdíly bez kurzu",
+        line_items={"item_count": Decimal(len(blocking))},
         notes=[note],
     )
 
@@ -661,7 +727,9 @@ def _undetermined_parts(undetermined, today) -> List[str]:
                        if r.realisation.on})
         parts.append(
             f"REVIEW REQUIRED: {len(no_day_rate)} realisation(s) have no ČNB "
-            f"rate for their own date ({', '.join(days)}) — those are not zero."
+            f"rate for their own date ({', '.join(days)}): ČNB could not be "
+            "reached or has no rate — those are not zero; re-run when the "
+            "rates are available."
         )
     return parts
 

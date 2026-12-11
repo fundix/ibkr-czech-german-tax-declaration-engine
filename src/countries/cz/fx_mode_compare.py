@@ -24,6 +24,7 @@ from decimal import Decimal
 from typing import List, Optional
 
 from src.countries.base import TaxResult
+from src.countries.cz.review_flags import do_not_file_sections
 
 _LIABILITY_SECTION = "cz_tax_liability"
 _FINAL_LINE = "final_czech_tax_after_credit_czk"
@@ -34,7 +35,7 @@ _FINAL_LINE = "final_czech_tax_after_credit_czk"
 # such a tax with another says nothing about which choice is cheaper
 # (audit V06): either side can come out lower for that reason alone.
 INCOMPLETE_SECTION_KEYS = ("fx_conversion_failed", "trades_without_eur_value",
-                           "currency_ledger_mismatch")
+                           "currency_ledger_mismatch", "currency_result_undetermined")
 
 INCOMPLETE_VERDICT_CS = (
     "Verdikt se nevydává: v některé variantě chybí kurz a část částek v dani "
@@ -42,10 +43,30 @@ INCOMPLETE_VERDICT_CS = (
 )
 
 
+BLOCKED_VERDICT_CS = (
+    "Verdikt se nevydává: výsledek některé varianty se nesmí podat "
+    "(NEPODÁVAT — viz kontrolu výsledku: nesoulad pozic, neprovedená korporátní "
+    "akce, opce uzavřená za nulu …). Rozdíl daní může plynout právě z vadné "
+    "položky. Nejdřív vyřešte blokující položky a přepočítejte."
+)
+
+
 def is_incomplete(result: Optional[TaxResult]) -> bool:
     """True when amounts are missing from *result*'s tax for want of a rate."""
     sections = getattr(result, "sections", None) or {}
     return any(key in sections for key in INCOMPLETE_SECTION_KEYS)
+
+
+def is_blocked(result: Optional[TaxResult]) -> bool:
+    """True when any section of *result* says it must not be filed.
+
+    Wider than ``is_incomplete``: a year-end positions mismatch, an unapplied
+    corporate action or an option closed at zero leave a figure wrong rather
+    than missing, and the cheaper choice may come from that very figure
+    (combined review of 2026-12, finding 2).
+    """
+    sections = getattr(result, "sections", None) or {}
+    return bool(do_not_file_sections(sections))
 
 
 def _liability_line(result: TaxResult, line: str) -> Optional[Decimal]:
@@ -112,11 +133,16 @@ class CzFxModeComparison:
         return is_incomplete(self.daily) or is_incomplete(self.uniform)
 
     @property
+    def blocked(self) -> bool:
+        return is_blocked(self.daily) or is_blocked(self.uniform)
+
+    @property
     def cheaper_mode(self) -> Optional[str]:
         """"daily" / "uniform" / "equal" by the tax each mode recommends
         paying (with its §16a election, if recommended); None if either run
-        lacks a figure or has amounts missing from its tax."""
-        if self.incomplete:
+        lacks a figure, has amounts missing from its tax or must not be
+        filed."""
+        if self.incomplete or self.blocked:
             return None
         d, u = self.daily_recommended_tax, self.uniform_recommended_tax
         if d is None or u is None:
@@ -154,6 +180,8 @@ class CzFxModeComparison:
         d, u = self.daily_recommended_tax, self.uniform_recommended_tax
         if self.incomplete:
             lines.append(INCOMPLETE_VERDICT_CS)
+        elif self.blocked:
+            lines.append(BLOCKED_VERDICT_CS)
         elif d is not None and u is not None:
             delta = (d - u).copy_abs()
             mode = self.cheaper_mode
