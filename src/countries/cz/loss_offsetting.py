@@ -105,6 +105,9 @@ class CzLossOffsettingResult:
     combined_net_taxable: Decimal = ZERO
     # Annual limit audit
     annual_limit_applied: bool = False
+    #: The known proceeds are within the limit but some disposal has no CZK
+    #: proceeds, so whether the limit applies cannot be told (audit X02).
+    annual_limit_undeterminable: bool = False
     annual_limit_eligible_proceeds: Decimal = ZERO
     annual_limit_threshold: Decimal = ZERO
 
@@ -164,6 +167,8 @@ class CzLossOffsettingResult:
 
         # Annual limit audit
         d["annual_limit_applied"] = Decimal(1 if self.annual_limit_applied else 0)
+        d["annual_limit_undeterminable"] = Decimal(
+            1 if self.annual_limit_undeterminable else 0)
         d[f"annual_limit_eligible_proceeds_{c}"] = self.annual_limit_eligible_proceeds.quantize(TWO)
         d[f"annual_limit_threshold_{c}"] = self.annual_limit_threshold.quantize(TWO)
 

@@ -316,7 +316,7 @@ def split_position_flip_event(event: TradeEvent,
             signed_qty = sub_abs_qty
         else:
             signed_qty = -sub_abs_qty
-        return TradeEvent(
+        sub = TradeEvent(
             asset_internal_id=event.asset_internal_id,
             event_date=event.event_date,
             event_type=sub_type,
@@ -328,7 +328,7 @@ def split_position_flip_event(event: TradeEvent,
             transaction_tax_foreign=_scaled(event.transaction_tax_foreign, ratio),
             transaction_tax_eur=_scaled(event.transaction_tax_eur, ratio),
             net_proceeds_or_cost_basis_eur=_scaled(event.net_proceeds_or_cost_basis_eur, ratio),
-            related_option_event_id=None,  # a flip never arises from an option exercise
+            related_option_event_id=None,
             local_currency=event.local_currency,
             gross_amount_foreign_currency=_scaled(event.gross_amount_foreign_currency, ratio),
             gross_amount_eur=_scaled(event.gross_amount_eur, ratio),
@@ -336,6 +336,17 @@ def split_position_flip_event(event: TradeEvent,
             ibkr_activity_description=event.ibkr_activity_description,
             ibkr_notes_codes=event.ibkr_notes_codes,
         )
+        # A flip delivered by an exercise or assignment carries its option
+        # premium inside the scaled EUR net above; the original-currency
+        # figure must carry the same share, or the lot's original cost or
+        # proceeds miss the premium (combined review of 2026-12, finding 8).
+        if getattr(event, "option_premium_applied", False):
+            sub.option_premium_applied = True
+            sub.option_premium_original = _scaled(
+                getattr(event, "option_premium_original", None), ratio)
+            sub.option_premium_currency = getattr(
+                event, "option_premium_currency", None)
+        return sub
 
     results: List[TradeEvent] = []
     if close_qty > Decimal(0):

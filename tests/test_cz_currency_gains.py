@@ -204,7 +204,11 @@ class TestUndeterminedItemNote:
         note = self._note(_gains_without_rate_on(CONVERSION_SETTLES),
                           today=date(2026, 12, 31))
         assert "2026-04-14" in note
-        assert "Spusťte výpočet znovu" not in note
+        # Since F2 a past day without a rate may as well be a ČNB outage, so
+        # the note names both causes and says to re-run, not to file
+        # (combined review of 2026-12, finding 1).
+        assert "nebyla dostupná" in note
+        assert "nepodávejte" in note
         assert "nabývací kurz" not in note
 
     def test_a_layer_gap_still_blames_the_acquisition_rate(self):
@@ -369,7 +373,7 @@ class TestSectionNote:
             _gains_without_rate_on(CONVERSION_SETTLES), today=date(2026, 12, 31))
         assert "REVIEW REQUIRED" in note
         assert "2026-04-14" in note
-        assert "re-run" not in note
+        assert "could not be reached" in note
         assert "acquisition rate" not in note
 
     def test_the_2026_letter_caveat_is_year_scoped(self):

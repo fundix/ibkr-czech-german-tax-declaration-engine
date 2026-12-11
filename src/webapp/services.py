@@ -491,7 +491,15 @@ _ACCOUNT_COLUMNS = ("ClientAccountID", "AccountId", "AccountAlias")
 #     of the disposal's proceeds; a delivered lot's original-currency cost
 #     carries the option premium. Same statements, different figures
 #     wherever one of these applies.
-_FINGERPRINT_VERSION = "v17"
+# v18: combined review of the 2026-11 audit fixes (2026-12). A §10 currency
+#     result left unknown for want of a rate is a blocking section and a
+#     missing amount; a conversion counts as unknown as soon as one of its
+#     parts is; a refund of withholding tax that is in no figure no longer
+#     blocks; "annual_limit_applied" means the limit exempted something, and
+#     "annual_limit_undeterminable" is a new summary line; a run blocked by
+#     any section says so in its notes and summary. Same statements,
+#     different flags or figures in those cases.
+_FINGERPRINT_VERSION = "v18"
 
 
 def _code_fingerprint(root: Path) -> str:
@@ -520,7 +528,27 @@ def _code_fingerprint(root: Path) -> str:
 # The source of src/ as this process imported it — see _code_fingerprint.
 # The manual version above still says when stored runs are stale for the
 # user to see; this only keeps the cache from reusing other code's results.
-_CODE_FINGERPRINT = _code_fingerprint(Path(__file__).resolve().parents[1])
+_SRC_ROOT = Path(__file__).resolve().parents[1]
+_CODE_FINGERPRINT = _code_fingerprint(_SRC_ROOT)
+
+
+def _current_code_fingerprint() -> Optional[str]:
+    """The code fingerprint to stamp on a run, or ``None``.
+
+    The import-time hash describes the modules this process loaded at start;
+    many of the calculation's modules (optimal pairing, the solver, the
+    exporters) are imported only by the first run that needs them. When src/
+    has changed on disk since start, such a run may have computed with code
+    the hash does not describe, so it is stamped with none and never reused
+    (combined review of 2026-12, finding 11).
+    """
+    if _code_fingerprint(_SRC_ROOT) != _CODE_FINGERPRINT:
+        logger.warning(
+            "The source under src/ changed after this process started; the run "
+            "is not stamped for reuse. Restart the server to run the new code."
+        )
+        return None
+    return _CODE_FINGERPRINT
 
 # Czech gloss for the shared AssetClassifier dialog labels (German origin).
 # Keyed on the exact label from AssetClassifier.classification_options() —
@@ -632,11 +660,32 @@ def _missing_amount_count(exported: Dict[str, Any]) -> int:
     total = 0
     for key, line in (("fx_conversion_failed", "item_count"),
                       ("trades_without_eur_value", "trade_count"),
-                      ("currency_ledger_mismatch", "item_count")):
+                      ("currency_ledger_mismatch", "item_count"),
+                      ("currency_result_undetermined", "item_count")):
         value = ((sections.get(key) or {}).get("line_items") or {}).get(line)
         if value is not None:
             total += int(Decimal(str(value)))
     return total
+
+
+def _blocking_run_note(summary: Dict[str, Any], missing_amounts: int,
+                       eoy_mismatches: int) -> Optional[str]:
+    """The run note for a block that the specific notes do not cover.
+
+    Missing amounts and a year-end positions mismatch have run notes of their
+    own. Any other block (an unapplied corporate action, an option closed at
+    zero, ...) says so on every page and in the MCP run_notes as well, not
+    only on the review page (combined review of 2026-12, finding 3).
+    """
+    if missing_amounts or eoy_mismatches:
+        return None
+    if not any(s.get("do_not_file") for s in summary.values()):
+        return None
+    labels = sorted({label for s in summary.values()
+                     for label in s.get("do_not_file_sections") or []})
+    listed = f" ({'; '.join(labels)})" if labels else ""
+    return (f"Výsledek obsahuje blokující položky{listed} — NEPODÁVAT; "
+            f"podrobnosti v kontrole výsledku.")
 
 
 def _year_settled_at(year: int) -> datetime:
@@ -1575,6 +1624,12 @@ class RunService:
                 summary[mode]["eoy_mismatch_count"] = warnings["eoy_mismatch_count"]
             if warnings.get("do_not_file"):
                 summary[mode]["do_not_file"] = True
+                # Which blocks, by label, for the run note below (combined
+                # review of 2026-12, finding 3).
+                summary[mode]["do_not_file_sections"] = [
+                    (exported["sections"].get(key) or {}).get("label") or key
+                    for key in warnings.get("do_not_file_sections") or []
+                ]
 
         if pairing == PairingMethod.OPTIMAL:
             # Which lots each sale consumed. Stored with the run, copied into
@@ -1603,6 +1658,7 @@ class RunService:
                 run_dir / "portfolio.json",
             )
 
+        code_fingerprint = _current_code_fingerprint()
         meta = {
             "run_id": run_id,
             "tax_year": tax_year,
@@ -1622,7 +1678,7 @@ class RunService:
             "fingerprint_version": _FINGERPRINT_VERSION,
             # The code that made it; find_cached_run reuses a run only for
             # the same code (audit W02).
-            "code_fingerprint": _CODE_FINGERPRINT,
+            "code_fingerprint": code_fingerprint,
             # How the earlier years were taken to be filed when this run was
             # computed; _flag_stale_run compares it with the registry now.
             "prior_year_pairing": {
@@ -1686,6 +1742,14 @@ class RunService:
                 f"titulů: {eoy_mismatches}) — v knize chybí, přebývá nebo je "
                 f"špatně spárovaný obchod, takže žádnému zisku z ní nelze "
                 f"věřit. Výsledek NEPODÁVAT; podrobnosti v kontrole výsledku."
+            )
+        block_note = _blocking_run_note(summary, missing_amounts, eoy_mismatches)
+        if block_note:
+            meta["notes"].append(block_note)
+        if code_fingerprint is None:
+            meta["notes"].append(
+                "Zdrojový kód se od spuštění serveru změnil — tento výsledek se "
+                "znovu nepoužije. Restartujte server, ať běží nový kód."
             )
         dump_json(meta, run_dir / "meta.json")
         logger.info(f"Run {run_id} finished in {meta['duration_s']} s.")
@@ -3265,7 +3329,13 @@ class RunService:
         existing = Decimal(str(limit_items.get("annual_limit_eligible_proceeds_czk") or 0))
         threshold = Decimal(str(limit_items.get("annual_limit_threshold_czk") or 100000))
         combined = existing + (proceeds_total_czk or Decimal(0))
-        under_limit = time_test_applies and combined <= threshold
+        # Not when some disposal of the year lacks its CZK proceeds: the
+        # true total is unknown and the engine did not grant the limit (X02;
+        # combined review of 2026-12, finding 5).
+        undeterminable = bool(Decimal(str(
+            limit_items.get("annual_limit_undeterminable") or 0)))
+        under_limit = (time_test_applies and combined <= threshold
+                       and not undeterminable)
         # Crossing the limit with this sale makes this year's sales exempt so
         # far by the limit taxable too; their gains are not in the run's
         # taxable figures, so the estimate below leaves them out -- and says so.
